@@ -44,7 +44,7 @@ struct MCPServerTests {
         let results = try replies.map { try #require($0["result"] as? Object) }
         #expect(results[0]["protocolVersion"] as? String == "2024-11-05")
         #expect(results[1]["protocolVersion"] as? String == "2025-11-25")
-        #expect((results[1]["serverInfo"] as? Object)?["version"] as? String == "0.3.1")
+        #expect((results[1]["serverInfo"] as? Object)?["version"] as? String == "0.3.2")
         #expect(replies[2]["id"] as? String == "list")
         let tools = try #require(results[2]["tools"] as? [Object])
         #expect(Set(tools.compactMap { $0["name"] as? String }).count == 22)

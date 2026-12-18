@@ -47,7 +47,7 @@ function fixture(loadSettings = async () => ({}), locale = 'en') {
       clear() {}, onAlarm: event()
     },
     runtime: {
-      id: 'test', getURL: file => `chrome-extension://test/${file}`, onMessage: event(),
+      id: 'test', getURL: file => `chrome-extension://test/${file}`, onMessage: event(), onStartup: event(),
       connectNative(name) {
         assert.equal(name, 'com.ghostmac.bridge');
         const port = {
@@ -177,10 +177,10 @@ test('握手前不执行命令，掉线重连不并发，不接收旧端口消�
 test('宿主启动超时后丢弃迟到的 ready', async () => {
   const { ports, timers, popup } = fixture();
   await tick();
-  const [expire] = [...timers].find(([, delay]) => delay === 10000);
+  const [expire] = [...timers].find(([, delay]) => delay === 30000);
   expire();
   ports[0].onMessage.emit({ type: 'ready' });
-  assert.match((await popup()).error, /10 seconds/);
+  assert.match((await popup()).error, /30 seconds/);
   assert.equal((await popup()).connected, false);
 });
 
@@ -382,7 +382,7 @@ for (const [locale, connected, read, paused, resume] of [
       querySelectorAll() { return []; }
     };
     chrome.runtime.sendMessage = request => popup(request.type, request);
-    vm.runInNewContext(source('popup.js'), { document, chrome, clearTimeout, setTimeout });
+    vm.runInNewContext(source('popup.js'), { document, chrome, clearTimeout, setTimeout: () => 0 });
     await tick();
     assert.equal(document.documentElement.lang, locale.replace('_', '-'));
     assert.equal(nodes.status.textContent, connected);
@@ -410,4 +410,52 @@ test('简繁两种语言都能翻译宿主错误、参数错误和页面错误�
     ports[0].disconnect();
     assert.match((await popup()).error, /找不到 GhostMac .*--install-chrome-host/);
   }
+});
+
+test('Chrome 启动与闹钟同时触发时只连一次，12 秒后仍能完成握手', async () => {
+  const { chrome, ports, timers, popup } = fixture();
+  chrome.runtime.onStartup.emit();
+  chrome.alarms.onAlarm.emit({ name: 'ghostmac-reconnect' });
+  await tick();
+  assert.equal(ports.length, 1);
+  for (const [fire, delay] of timers) if (delay <= 12000) fire();
+  const waiting = await popup('get_connection');
+  assert.equal(waiting.connecting, true);
+  assert.equal(waiting.tabIds, undefined);
+  ports[0].onMessage.emit({ type: 'ready' });
+  assert.equal((await popup('get_connection')).connected, true);
+  assert.equal(timers.size, 0);
+});
+
+test('开着的弹窗能识别断连和自动恢复，刷新时不会重放关页指令', async () => {
+  const { chrome, ports, ready, popup, alarms, tabs } = fixture(undefined, 'zh_CN');
+  const nodes = {}, requests = [];
+  let refresh;
+  const document = {
+    documentElement: {}, querySelectorAll: () => [],
+    getElementById(id) { return nodes[id] ??= { addEventListener(_, fn) { this.click = fn; } }; }
+  };
+  chrome.runtime.sendMessage = request => { requests.push(request.type); return popup(request.type, request); };
+  await ready();
+  vm.runInNewContext(source('popup.js'), { document, chrome, clearTimeout() {}, setTimeout(fn) { refresh = fn; } });
+  await tick();
+  assert.equal(nodes.status.textContent, '已连接');
+  assert.equal(nodes.reconnectBtn.disabled, true);
+  await refresh();
+  assert.deepEqual(requests, ['get_state', 'get_connection']);
+  ports[0].disconnect();
+  await refresh();
+  assert.equal(nodes.status.textContent, '未连接');
+  assert.equal(nodes.reconnectBtn.disabled, false);
+  chrome.alarms.onAlarm.emit(alarms[0]);
+  await tick();
+  await refresh();
+  assert.equal(nodes.status.textContent, '连接中');
+  ports[1].onMessage.emit({ type: 'ready' });
+  await refresh();
+  assert.equal(nodes.status.textContent, '已连接');
+  assert.equal(nodes.error.hidden, true);
+  assert.equal(nodes.reconnectBtn.disabled, true);
+  assert.ok(requests.every(type => ['get_connection', 'get_state'].includes(type)));
+  assert.equal(tabs.length, 2);
 });

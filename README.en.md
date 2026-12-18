@@ -88,6 +88,8 @@ Use Google Chrome 120 or newer. The extension can read and change HTTP and HTTPS
 2. Open `chrome://extensions`, enable Developer mode and choose **Load unpacked**. Select `chrome-extension/` from the same build.
 3. Check that the extension popup says **Connected** and `check_permissions` returns `chrome_extension_connected: true`. Reload the extension after replacing the binary. If the path changes, rerun the install command first.
 
+The extension allows up to 30 seconds for startup. It reconnects automatically after a disconnect, or you can click **Reconnect**. Reconnecting never replays earlier commands.
+
 Chrome starts the native host. The host checks the Chrome parent and extension origin. MCP clients communicate with it over a per-user Unix socket and check the peer's user ID and code signing hash. This protects the browser channel from unrelated processes, but anyone able to run the same local executable as you can use its MCP tools.
 
 `chrome_open_tab` groups new tabs under **AI** by default. Pass `grouped: false` to leave a new tab ungrouped. Editing a pre-existing tab never adds it to the cleanup list. **Close grouped GhostMac tabs** only targets tabs created in this browser session that are still in their original group and not pinned. A group name alone does not establish ownership.

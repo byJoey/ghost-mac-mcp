@@ -3,6 +3,8 @@ importScripts('page.js');
 const t = (key, value) => chrome.i18n.getMessage(key, value);
 const HOST = 'com.ghostmac.bridge';
 const RETRY = 'ghostmac-reconnect';
+// 首次启动时系统校验可能尚未结束。只给握手留时间，不延长网页写操作的超时。
+const STARTUP_TIMEOUT_MS = 30000;
 const MAX_REPLY_BYTES = 900 * 1024;
 let port = null;
 let connected = false;
@@ -65,7 +67,7 @@ function connect() {
     if (current !== port || connected) return;
     retryLater(new ExtensionError('hostTimeout'));
     current.disconnect();
-  }, 10000);
+  }, STARTUP_TIMEOUT_MS);
   current.onDisconnect.addListener(() => {
     const error = chrome.runtime.lastError;
     clearTimeout(timeout);
@@ -281,6 +283,10 @@ chrome.tabs.onUpdated.addListener((id, changes) => {
   }
 });
 
+function connectionState() {
+  return { connected, connecting: !!port && !connected, paused, lastAction, error: pauseError || connectionError };
+}
+
 async function popupState() {
   let tabIds = [], tabError = '';
   try {
@@ -288,12 +294,13 @@ async function popupState() {
   } catch (error) {
     tabError = messageOf(error);
   }
-  return { connected, connecting: !!port && !connected, paused, lastAction,
-    tabIds, error: pauseError || connectionError || tabError };
+  const state = connectionState();
+  return { ...state, tabIds, error: state.error || tabError };
 }
 
 async function handlePopup(req) {
   await initialized;
+  if (req.type === 'get_connection') return connectionState();
   if (req.type === 'set_paused' && typeof req.paused === 'boolean') {
     if (req.paused) {
       paused = true;
@@ -324,6 +331,8 @@ chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
   handlePopup(req).then(sendResponse, error => sendResponse({ error: messageOf(error) }));
   return true;
 });
+// 重启浏览器也要唤醒服务，不依赖用户先打开扩展弹窗。
+chrome.runtime.onStartup.addListener(() => initialized.then(connect));
 chrome.alarms.onAlarm.addListener(alarm => {
   if (alarm.name === RETRY) initialized.then(connect);
 });

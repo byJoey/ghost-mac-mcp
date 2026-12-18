@@ -25,7 +25,7 @@
   "loadPauseError": {"message": "无法读取上次的暂停设置，已暂停操控。"},
   "savePauseError": {"message": "已暂停操控，但没能保存设置。重启 Chrome 后请再次确认。"},
   "unknownError": {"message": "发生未知错误。"},
-  "hostTimeout": {"message": "GhostMac 启动超过 10 秒。请检查本机服务是否安装成功。"},
+  "hostTimeout": {"message": "GhostMac 启动后 30 秒内未响应。请检查本机服务，或点“重新连接”。"},
   "hostDisconnected": {"message": "GhostMac 连接已断开，30 秒后重试。"},
   "hostNotFound": {"message": "Chrome 找不到 GhostMac 本机服务。请运行 ghost-mac-mcp --install-chrome-host 后重新连接。"},
   "hostForbidden": {"message": "Chrome 拒绝了连接。请核对扩展 ID，重新安装 GhostMac 本机服务。"},

@@ -139,7 +139,7 @@ final class MCPServer {
             sendResult(id, [
                 "protocolVersion": Self.versions.contains(version) ? version : Self.preferredVersion,
                 "capabilities": ["tools": [String: Any]()],
-                "serverInfo": ["name": "ghost-mac-mcp", "version": "0.3.1"]
+                "serverInfo": ["name": "ghost-mac-mcp", "version": "0.3.2"]
             ])
         case "ping":
             sendResult(id, [:])

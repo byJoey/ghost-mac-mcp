@@ -25,7 +25,7 @@
   "loadPauseError": {"message": "Could not load the saved pause setting. Control is paused."},
   "savePauseError": {"message": "Control is paused. Could not save this setting. Check it after restarting Chrome."},
   "unknownError": {"message": "Unknown error."},
-  "hostTimeout": {"message": "GhostMac did not start within 10 seconds. Check the native host installation."},
+  "hostTimeout": {"message": "GhostMac did not respond within 30 seconds. Check the native host installation or reconnect."},
   "hostDisconnected": {"message": "GhostMac disconnected. Retrying in 30 seconds."},
   "hostNotFound": {"message": "Chrome could not find the GhostMac native host. Run ghost-mac-mcp --install-chrome-host, then reconnect."},
   "hostForbidden": {"message": "Chrome blocked the connection. Check the extension ID and reinstall the GhostMac native host."},
