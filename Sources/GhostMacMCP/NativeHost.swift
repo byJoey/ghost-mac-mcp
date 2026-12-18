@@ -1,0 +1,52 @@
+import Darwin
+import Foundation
+
+extension ChromeBridge {
+    /// 每次只交给扩展一条指令。连接断开后不重放，避免重复提交操作。
+    static func serve(path: String, input: Int32 = STDIN_FILENO, output: Int32 = STDOUT_FILENO) throws {
+        let owner = open(path + ".lock", O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard owner >= 0 else { throw BridgeError("Cannot open the native host lock.") }
+        defer { close(owner) }
+        guard flock(owner, LOCK_EX | LOCK_NB) == 0 else {
+            throw BridgeError("A different Chrome profile is already connected.")
+        }
+        let listener = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard listener >= 0 else { throw BridgeError("Could not open the native host socket.") }
+        defer { close(listener) }
+        var info = stat()
+        if lstat(path, &info) == 0 {
+            guard info.st_uid == geteuid(), info.st_mode & S_IFMT == S_IFSOCK, unlink(path) == 0 else {
+                throw BridgeError("Refusing to replace a non-GhostMac file.")
+            }
+        }
+        guard try withAddress(path, { Darwin.bind(listener, $0, $1) }) == 0 else { throw BridgeError("Cannot bind the native host socket.") }
+        defer { unlink(path) }
+        guard chmod(path, 0o600) == 0, listen(listener, 8) == 0 else { throw BridgeError("Cannot listen for MCP clients.") }
+        try nonblocking(output)
+        try writeMessage(["type": "ready"], to: output, until: ProcessInfo.processInfo.systemUptime + 2)
+        while true {
+            var fds = [pollfd(fd: input, events: Int16(POLLIN), revents: 0),
+                       pollfd(fd: listener, events: Int16(POLLIN), revents: 0)]
+            let count = poll(&fds, 2, -1)
+            if count < 0 && errno == EINTR { continue }
+            // 空闲时收到输入说明扩展已断开或出现游离回复，旧连接不复用。
+            guard count > 0, fds[0].revents == 0, fds[1].revents & Int16(POLLIN) != 0 else { return }
+            let client = accept(listener, nil, nil)
+            guard client >= 0 else { continue }
+            defer { close(client) }
+            guard trustedPeer(client), (try? nonblocking(client)) != nil else { continue }
+            let greetingDeadline = ProcessInfo.processInfo.systemUptime + 2
+            guard (try? writeMessage(["type": "ready"], to: client, until: greetingDeadline)) != nil,
+                  let request = try? readMessage(client, until: greetingDeadline),
+                  let id = request["id"] as? String, UUID(uuidString: id) != nil,
+                  let action = request["action"] as? String,
+                  ["list_tabs", "open_tab", "close_tab", "read_page", "click", "fill", "eval"].contains(action),
+                  request["params"] is [String: Any] else { continue }
+            let deadline = ProcessInfo.processInfo.systemUptime + 10
+            try writeMessage(request, to: output, until: deadline)
+            let reply = try readMessage(input, until: deadline)
+            guard reply["id"] as? String == id else { throw BridgeError(uncertain) }
+            try? writeMessage(reply, to: client, until: deadline)
+        }
+    }
+}

@@ -1,370 +1,311 @@
-const WS_URL = "ws://127.0.0.1:18765";
+importScripts('page.js');
 
-let socket = null;
+const HOST = 'com.ghostmac.bridge';
+const RETRY = 'ghostmac-reconnect';
+const MAX_REPLY_BYTES = 900 * 1024;
+let port = null;
 let connected = false;
-let paused = false;
-let lastAction = "None";
-let badgeTimer = null;
+let connectionError = '';
+let paused = true;
+let pauseGeneration = 0;
+let pauseError = '';
+let lastAction = 'None';
+let badgeTimer;
 
-chrome.storage.local.get(["paused"], (data) => {
-  paused = Boolean(data.paused);
-  refreshBadge();
+// 恢复上一次急停状态前不接入宿主。存储故障时保留暂停状态。
+const initialized = chrome.storage.local.get('paused').then(data => {
+  paused = data.paused !== undefined && data.paused !== false;
+}, () => {
+  pauseError = 'Could not load the saved pause setting. Control is paused.';
 });
 
 function refreshBadge(active = false) {
-  if (paused) {
-    chrome.action.setBadgeText({ text: "OFF" });
-    chrome.action.setBadgeBackgroundColor({ color: "#6b7280" });
-  } else if (active) {
-    chrome.action.setBadgeText({ text: "AI" });
-    chrome.action.setBadgeBackgroundColor({ color: "#2563eb" });
-  } else if (connected) {
-    chrome.action.setBadgeText({ text: "ON" });
-    chrome.action.setBadgeBackgroundColor({ color: "#16a34a" });
-  } else {
-    chrome.action.setBadgeText({ text: "" });
-  }
+  const text = paused ? 'OFF' : !connected ? '' : active ? 'AI' : 'ON';
+  chrome.action.setBadgeText({ text });
+  chrome.action.setBadgeBackgroundColor({ color: paused ? '#6b7280' : active ? '#2563eb' : '#16a34a' });
 }
 
-function flashActive(actionName) {
-  lastAction = actionName;
-  refreshBadge(true);
-  if (badgeTimer) clearTimeout(badgeTimer);
-  badgeTimer = setTimeout(() => refreshBadge(false), 2000);
+function messageOf(error) {
+  return String(error?.message || error || 'Unknown error').slice(0, 500);
+}
+
+function retryLater(error) {
+  connected = false;
+  port = null;
+  connectionError = messageOf(error);
+  refreshBadge();
+  chrome.alarms.create(RETRY, { delayInMinutes: 0.5 });
 }
 
 function connect() {
-  if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
+  if (port) return;
+  let current;
+  try {
+    current = chrome.runtime.connectNative(HOST);
+  } catch (error) {
+    retryLater(error);
     return;
   }
-  try {
-    const ws = new WebSocket(WS_URL);
-    socket = ws;
-
-    ws.onopen = () => {
+  port = current;
+  connectionError = '';
+  const timeout = setTimeout(() => {
+    if (current !== port || connected) return;
+    retryLater('GhostMac did not start within 10 seconds. Check the native host installation.');
+    current.disconnect();
+  }, 10000);
+  current.onDisconnect.addListener(() => {
+    const error = chrome.runtime.lastError;
+    clearTimeout(timeout);
+    if (current === port) retryLater(error || 'GhostMac disconnected. Retrying in 30 seconds.');
+  });
+  const seen = new Set();
+  current.onMessage.addListener(msg => {
+    if (current !== port || !msg) return;
+    if (msg.type === 'ready') {
+      clearTimeout(timeout);
       connected = true;
-      refreshBadge(false);
-    };
+      chrome.alarms.clear(RETRY);
+      refreshBadge();
+      return;
+    }
+    if (!connected || !msg.id || typeof msg.action !== 'string' || seen.has(msg.id)) return;
+    seen.add(msg.id);
+    if (seen.size > 512) seen.delete(seen.values().next().value);
+    respond(current, msg);
+  });
+}
 
-    ws.onclose = () => {
-      if (socket === ws) {
-        socket = null;
-        connected = false;
-        refreshBadge(false);
-      }
-    };
+async function respond(current, { id, action, params = {} }) {
+  const generation = pauseGeneration;
+  // 任一 await 之后，原连接可能已失效。暂停再恢复也不能重新激活旧指令。
+  function guard() {
+    if (!connected || current !== port) throw new Error('GhostMac disconnected.');
+    if (action !== 'list_tabs' && action !== 'read_page' && (paused || generation !== pauseGeneration)) {
+      throw new Error('Control paused in the GhostMac extension.');
+    }
+  }
+  let reply;
+  try {
+    guard();
+    lastAction = action;
+    refreshBadge(true);
+    clearTimeout(badgeTimer);
+    badgeTimer = setTimeout(() => refreshBadge(), 2000);
+    const result = await handleCommand(action, params, guard);
+    reply = { id, result };
+    if (new TextEncoder().encode(JSON.stringify(reply)).length > MAX_REPLY_BYTES) {
+      throw new Error('Result too large. Request less data. Check the tab before repeating any action.');
+    }
+  } catch (error) {
+    reply = { id, error: messageOf(error) };
+  }
+  if (current !== port) return;
+  try {
+    current.postMessage(reply);
+  } catch (error) {
+    retryLater(error);
+    current.disconnect();
+  }
+}
 
-    ws.onerror = () => {
-      // onclose handles cleanup
-    };
+function validId(id) {
+  return Number.isInteger(id) && id > 0 && id <= 2147483647;
+}
 
-    ws.onmessage = async (event) => {
-      let msg;
+function requireText(value, field) {
+  if (typeof value !== 'string' || !value.trim()) throw new Error(`Expected a non-empty ${field}.`);
+  return value;
+}
+
+function checkURL(value) {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error('Expected an HTTP or HTTPS URL.');
+  }
+  if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Only HTTP and HTTPS tabs are supported.');
+}
+
+const ownerKey = id => `owned:${id}`;
+
+// 归属只在当前浏览器会话内有效。分组标题相同、由用户手动拖入的标签都不算。
+async function ownedTabs() {
+  const [records, tabs, groups] = await Promise.all([
+    chrome.storage.session.get(null), chrome.tabs.query({}), chrome.tabGroups.query({})
+  ]);
+  const titles = new Map(groups.map(group => [group.id, group.title]));
+  return tabs.filter(tab => {
+    const record = records[ownerKey(tab.id)];
+    return record && !tab.pinned && record.windowId === tab.windowId &&
+      record.groupId === tab.groupId && record.title === titles.get(tab.groupId);
+  }).map(tab => ({ id: tab.id, windowId: tab.windowId, groupId: tab.groupId, groupTitle: titles.get(tab.groupId) }));
+}
+
+async function groupNewTab(created, title, guard) {
+  const owned = await ownedTabs();
+  const tab = await chrome.tabs.get(created.id);
+  if (tab.pinned || tab.groupId !== -1 || tab.windowId !== created.windowId) return false;
+  const existing = owned.find(t => t.windowId === tab.windowId && t.groupTitle === title);
+  const options = { tabIds: [tab.id] };
+  if (existing) options.groupId = existing.groupId;
+  guard();
+  const groupId = await chrome.tabs.group(options);
+  if (!existing) {
+    guard();
+    await chrome.tabGroups.update(groupId, { title, color: 'blue', collapsed: false });
+  }
+  await chrome.storage.session.set({ [ownerKey(tab.id)]: { groupId, windowId: tab.windowId, title } });
+  return true;
+}
+
+async function closeOwnedTabs(shownIds) {
+  if (!Array.isArray(shownIds)) throw new Error('Refresh the popup first.');
+  const shown = new Set(shownIds);
+  const tabs = await ownedTabs();
+  for (const entry of tabs) {
+    if (!shown.has(entry.id)) continue;
+    const tab = await chrome.tabs.get(entry.id).catch(() => null);
+    if (!tab || tab.pinned || entry.windowId !== tab.windowId || entry.groupId !== tab.groupId) continue;
+    await chrome.tabs.remove(tab.id);
+  }
+}
+
+async function handleCommand(action, params, guard) {
+  if (action === 'list_tabs') {
+    const [tabs, groups] = await Promise.all([chrome.tabs.query({}), chrome.tabGroups.query({})]);
+    const titles = new Map(groups.map(g => [g.id, g.title]));
+    return {
+      count: tabs.length,
+      tabs: tabs.map(tab => ({ tab_id: tab.id, window_id: tab.windowId, title: tab.title || '',
+        url: tab.url || '', active: Boolean(tab.active), group: titles.get(tab.groupId) || '' }))
+    };
+  }
+  if (action === 'open_tab') {
+    checkURL(requireText(params.url, 'URL'));
+    const tab = await chrome.tabs.create({ url: params.url, active: params.active === true });
+    const result = { tab_id: tab.id, window_id: tab.windowId, url: params.url, active: tab.active, group: '' };
+    if (params.grouped !== false) {
+      const title = typeof params.group_name === 'string' && params.group_name.trim() || 'AI';
+      // 标签已创建，后续失败不能把它报成创建失败以免客户端重试。
       try {
-        msg = JSON.parse(event.data);
+        if (await groupNewTab(tab, title, guard)) result.group = title;
       } catch {
-        return;
+        result.warning = 'Tab opened but grouping did not finish. Check it before closing.';
       }
-      if (msg.type === "pong") return;
-      if (!msg.id || !msg.action) return;
-
-      try {
-        const result = await handleCommand(msg.action, msg.params || {});
-        ws.send(JSON.stringify({ id: msg.id, result }));
-      } catch (err) {
-        ws.send(JSON.stringify({ id: msg.id, error: String(err && err.message ? err.message : err) }));
-      }
-    };
-  } catch {
-    connected = false;
-    refreshBadge(false);
-  }
-}
-
-async function resolveTabId(tabId) {
-  if (typeof tabId === "number") return tabId;
-  const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-  if (tabs.length > 0 && typeof tabs[0].id === "number") return tabs[0].id;
-  const all = await chrome.tabs.query({});
-  if (all.length > 0 && typeof all[0].id === "number") return all[0].id;
-  throw new Error("No open Chrome tab found");
-}
-
-async function assignToAIGroup(tabId, groupTitle = "AI") {
-  if (!chrome.tabGroups || typeof tabId !== "number") return null;
-  try {
-    const tab = await chrome.tabs.get(tabId);
-    if (!tab) return null;
-    // Respect existing user-created groups unless it's already the AI group
-    if (typeof tab.groupId === "number" && tab.groupId !== -1) {
-      return tab.groupId;
     }
-    const existing = await chrome.tabGroups.query({ windowId: tab.windowId, title: groupTitle });
-    let groupId;
-    if (existing.length > 0) {
-      groupId = await chrome.tabs.group({ tabIds: [tabId], groupId: existing[0].id });
-    } else {
-      groupId = await chrome.tabs.group({ tabIds: [tabId] });
-      await chrome.tabGroups.update(groupId, { title: groupTitle, color: "blue", collapsed: false });
-    }
-    return groupId;
-  } catch {
-    return null;
-  }
-}
-
-async function countAITabs() {
-  if (!chrome.tabGroups) return 0;
-  try {
-    const groups = await chrome.tabGroups.query({ title: "AI" });
-    if (groups.length === 0) return 0;
-    let total = 0;
-    for (const g of groups) {
-      const tabs = await chrome.tabs.query({ groupId: g.id });
-      total += tabs.length;
-    }
-    return total;
-  } catch {
-    return 0;
-  }
-}
-
-async function closeAllAITabs() {
-  if (!chrome.tabGroups) return 0;
-  const groups = await chrome.tabGroups.query({ title: "AI" });
-  const ids = [];
-  for (const g of groups) {
-    const tabs = await chrome.tabs.query({ groupId: g.id });
-    for (const t of tabs) {
-      if (typeof t.id === "number") ids.push(t.id);
-    }
-  }
-  if (ids.length > 0) {
-    await chrome.tabs.remove(ids);
-  }
-  return ids.length;
-}
-
-async function handleCommand(action, params) {
-  const mutating = new Set(["open_tab", "close_tab", "click", "fill", "eval"]);
-  if (paused && mutating.has(action)) {
-    throw new Error("Paused by user in GhostMac Chrome extension");
+    return result;
   }
 
-  flashActive(action);
+  let id = params.tab_id;
+  if (action === 'read_page' && id === undefined) {
+    const active = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (active.length !== 1) throw new Error('No unique active tab. Specify tab_id.');
+    id = active[0].id;
+  }
+  if (!validId(id)) throw new Error('Expected a positive integer tab_id.');
+  if (action === 'close_tab') {
+    await chrome.tabs.remove(id);
+    return { ok: true, tab_id: id };
+  }
 
+  const options = {};
   switch (action) {
-    case "list_tabs": {
-      const tabs = await chrome.tabs.query({});
-      const groupTitleMap = new Map();
-      if (chrome.tabGroups) {
-        const groups = await chrome.tabGroups.query({});
-        for (const g of groups) {
-          groupTitleMap.set(g.id, g.title || "");
-        }
+    case 'read_page':
+      options.max_chars = params.max_chars === undefined ? 4000 : params.max_chars;
+      if (!Number.isInteger(options.max_chars) || options.max_chars < 1 || options.max_chars > 50000) {
+        throw new Error('max_chars must be an integer between 1 and 50000.');
       }
-      return {
-        count: tabs.length,
-        tabs: tabs.map((t) => ({
-          tab_id: t.id,
-          window_id: t.windowId,
-          title: t.title || "",
-          url: t.url || "",
-          active: Boolean(t.active),
-          group: (typeof t.groupId === "number" && t.groupId !== -1) ? (groupTitleMap.get(t.groupId) || "") : ""
-        }))
-      };
-    }
-
-    case "open_tab": {
-      const tab = await chrome.tabs.create({
-        url: params.url,
-        active: Boolean(params.active)
-      });
-      const shouldGroup = params.grouped !== false;
-      const groupTitle = typeof params.group_name === "string" && params.group_name.trim() ? params.group_name.trim() : "AI";
-      let groupId = null;
-      if (shouldGroup && typeof tab.id === "number") {
-        groupId = await assignToAIGroup(tab.id, groupTitle);
+      break;
+    case 'click':
+      if ((params.text === undefined) === (params.selector === undefined)) {
+        throw new Error('Provide either text or a CSS selector, not both.');
       }
-      return {
-        tab_id: tab.id,
-        window_id: tab.windowId,
-        url: params.url,
-        active: Boolean(params.active),
-        group: groupId !== null ? groupTitle : ""
-      };
-    }
-
-    case "close_tab": {
-      await chrome.tabs.remove(params.tab_id);
-      return { ok: true, tab_id: params.tab_id };
-    }
-
-    case "read_page": {
-      const tabId = await resolveTabId(params.tab_id);
-      const maxChars = typeof params.max_chars === "number" ? params.max_chars : 4000;
-      const [{ result }] = await chrome.scripting.executeScript({
-        target: { tabId },
-        args: [maxChars],
-        func: (limit) => {
-          const text = (document.body ? document.body.innerText : "").trim().slice(0, limit);
-          const interactive = [];
-          const nodes = document.querySelectorAll("a, button, input, textarea, select, [role='button']");
-          for (const el of nodes) {
-            if (interactive.length >= 60) break;
-            const rect = el.getBoundingClientRect();
-            if (rect.width < 2 || rect.height < 2) continue;
-            const label = (el.innerText || el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.getAttribute("name") || "").trim().slice(0, 80);
-            let selector = el.tagName.toLowerCase();
-            if (el.id) {
-              selector = `#${CSS.escape(el.id)}`;
-            } else if (el.getAttribute("name")) {
-              selector = `${selector}[name="${el.getAttribute("name")}"]`;
-            } else if (el.getAttribute("aria-label")) {
-              selector = `${selector}[aria-label="${el.getAttribute("aria-label").replace(/"/g, '\\"')}"]`;
-            }
-            interactive.push({ tag: el.tagName.toLowerCase(), selector, text: label });
-          }
-          return { title: document.title, url: location.href, text, interactive };
-        }
-      });
-      return { tab_id: tabId, ...result };
-    }
-
-    case "click": {
-      const tabId = await resolveTabId(params.tab_id);
-      await assignToAIGroup(tabId);
-      const [{ result }] = await chrome.scripting.executeScript({
-        target: { tabId },
-        args: [params.selector || "", params.text || ""],
-        func: (selector, text) => {
-          let target = selector ? document.querySelector(selector) : null;
-          if (!target && text) {
-            const needle = text.trim().toLowerCase();
-            const candidates = document.querySelectorAll("a, button, input[type='submit'], [role='button'], [role='tab'], [role='menuitem']");
-            for (const el of candidates) {
-              const t = (el.innerText || el.getAttribute("aria-label") || el.value || "").trim().toLowerCase();
-              if (t === needle) { target = el; break; }
-            }
-            if (!target) {
-              for (const el of candidates) {
-                const t = (el.innerText || el.getAttribute("aria-label") || el.value || "").trim().toLowerCase();
-                if (t.includes(needle)) { target = el; break; }
-              }
-            }
-          }
-          if (!target) return { ok: false, error: "Element not found" };
-          target.click();
-          return {
-            ok: true,
-            tag: target.tagName.toLowerCase(),
-            text: (target.innerText || target.getAttribute("aria-label") || "").trim().slice(0, 80)
-          };
-        }
-      });
-      if (!result.ok) throw new Error(result.error || "Click failed");
-      return { tab_id: tabId, ...result };
-    }
-
-    case "fill": {
-      const tabId = await resolveTabId(params.tab_id);
-      await assignToAIGroup(tabId);
-      const [{ result }] = await chrome.scripting.executeScript({
-        target: { tabId },
-        args: [params.selector, params.value],
-        func: (selector, value) => {
-          const el = document.querySelector(selector);
-          if (!el) return { ok: false, error: `Selector not found: ${selector}` };
-          const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-          const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-          if (setter) {
-            setter.call(el, value);
-          } else {
-            el.value = value;
-          }
-          el.dispatchEvent(new Event("input", { bubbles: true }));
-          el.dispatchEvent(new Event("change", { bubbles: true }));
-          return { ok: true, selector, length: String(value).length };
-        }
-      });
-      if (!result.ok) throw new Error(result.error || "Fill failed");
-      return { tab_id: tabId, ...result };
-    }
-
-    case "eval": {
-      const tabId = await resolveTabId(params.tab_id);
-      await assignToAIGroup(tabId);
-      const [{ result }] = await chrome.scripting.executeScript({
-        target: { tabId },
-        world: "MAIN",
-        args: [params.expression],
-        func: (expr) => {
-          try {
-            const fn = new Function(`return (${expr})`);
-            return { ok: true, value: fn() };
-          } catch (e1) {
-            try {
-              const fn2 = new Function(expr);
-              return { ok: true, value: fn2() };
-            } catch (e2) {
-              return { ok: false, error: String(e2 && e2.message ? e2.message : e2) };
-            }
-          }
-        }
-      });
-      if (!result.ok) throw new Error(result.error || "Eval failed");
-      return { tab_id: tabId, value: result.value ?? null };
-    }
-
+      if (params.selector !== undefined) options.selector = requireText(params.selector, 'selector');
+      else options.text = requireText(params.text, 'text');
+      break;
+    case 'fill':
+      options.selector = requireText(params.selector, 'selector');
+      if (typeof params.value !== 'string') throw new Error('Expected a string value.');
+      options.value = params.value;
+      break;
+    case 'eval':
+      requireText(params.expression, 'expression');
+      break;
     default:
-      throw new Error(`Unsupported action: ${action}`);
+      throw new Error('Unknown Chrome action.');
   }
+  const tab = await chrome.tabs.get(id);
+  checkURL(tab.url);
+  if (tab.pendingUrl && tab.pendingUrl !== tab.url) throw new Error('The tab is navigating. Read the page again.');
+  guard();
+  const script = action === 'eval'
+    ? { world: 'MAIN', func: evaluateInPage, args: [params.expression, tab.url] }
+    : { func: inspectOrEdit, args: [action, options, tab.url] };
+  const [frame] = await chrome.scripting.executeScript({ target: { tabId: id }, ...script });
+  if (!frame?.result) throw new Error('No result from the page. Check the tab before retrying.');
+  if (frame.result.error) throw new Error(frame.result.error);
+  return { tab_id: id, ...frame.result };
 }
 
-// Keep MV3 service worker alive and reconnect automatically
-chrome.alarms.create("ghostmac-keepalive", { periodInMinutes: 0.4 });
-chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name !== "ghostmac-keepalive") return;
-  if (socket && socket.readyState === WebSocket.OPEN) {
-    try {
-      socket.send(JSON.stringify({ type: "ping" }));
-    } catch {
-      connect();
+function forget(id) {
+  chrome.storage.session.remove(ownerKey(id)).catch(() => {});
+}
+chrome.tabs.onRemoved.addListener(forget);
+chrome.tabs.onDetached.addListener(forget);
+chrome.tabs.onUpdated.addListener((id, changes) => {
+  if (changes.pinned || changes.groupId !== undefined) {
+    chrome.storage.session.get(ownerKey(id)).then(records => {
+      const record = records[ownerKey(id)];
+      if (record && (changes.pinned || changes.groupId !== record.groupId)) forget(id);
+    }).catch(() => {});
+  }
+});
+
+async function popupState() {
+  let tabIds = [], tabError = '';
+  try {
+    tabIds = (await ownedTabs()).map(t => t.id);
+  } catch (error) {
+    tabError = messageOf(error);
+  }
+  return { connected, connecting: !!port && !connected, paused, lastAction,
+    tabIds, error: pauseError || connectionError || tabError };
+}
+
+async function handlePopup(req) {
+  await initialized;
+  if (req.type === 'set_paused' && typeof req.paused === 'boolean') {
+    if (req.paused) {
+      paused = true;
+      pauseGeneration++;
+      refreshBadge();
     }
-  } else {
+    const generation = pauseGeneration;
+    try {
+      await chrome.storage.local.set({ paused: req.paused });
+      if (generation !== pauseGeneration) return popupState();
+      paused = req.paused;
+      pauseError = '';
+    } catch {
+      paused = true;
+      pauseError = 'Control is paused. Could not save this setting. Check it after restarting Chrome.';
+    }
+    refreshBadge();
+  } else if (req.type === 'close_ai_tabs') {
+    await closeOwnedTabs(req.tabIds);
+  } else if (req.type === 'reconnect') {
     connect();
   }
-});
+  return popupState();
+}
 
-chrome.runtime.onMessage.addListener((req, _sender, sendResponse) => {
-  if (req.type === "get_state") {
-    countAITabs().then((aiTabs) => {
-      sendResponse({ connected, paused, lastAction, wsUrl: WS_URL, aiTabs });
-    });
-    return true;
-  } else if (req.type === "toggle_pause") {
-    paused = !paused;
-    chrome.storage.local.set({ paused });
-    refreshBadge(false);
-    countAITabs().then((aiTabs) => {
-      sendResponse({ connected, paused, lastAction, wsUrl: WS_URL, aiTabs });
-    });
-    return true;
-  } else if (req.type === "close_ai_tabs") {
-    closeAllAITabs().then(() => countAITabs()).then((aiTabs) => {
-      sendResponse({ connected, paused, lastAction, wsUrl: WS_URL, aiTabs });
-    });
-    return true;
-  } else if (req.type === "reconnect") {
-    connect();
-    setTimeout(() => {
-      countAITabs().then((aiTabs) => {
-        sendResponse({ connected, paused, lastAction, wsUrl: WS_URL, aiTabs });
-      });
-    }, 250);
-    return true;
-  }
+chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
+  if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL('popup.html')) return;
+  handlePopup(req).then(sendResponse, error => sendResponse({ error: messageOf(error) }));
+  return true;
 });
-
-connect();
+chrome.alarms.onAlarm.addListener(alarm => {
+  if (alarm.name === RETRY) initialized.then(connect);
+});
+initialized.then(() => { refreshBadge(); connect(); });

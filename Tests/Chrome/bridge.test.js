@@ -1,0 +1,329 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const path = require('node:path');
+const { readFileSync } = require('node:fs');
+const source = file => readFileSync(path.join(__dirname, '../../chrome-extension', file), 'utf8');
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const url = 'https://example.test/';
+
+function event() {
+  const listeners = [];
+  return {
+    addListener: listener => listeners.push(listener),
+    emit: (...args) => listeners.forEach(listener => listener(...args))
+  };
+}
+
+function fixture(loadSettings = async () => ({})) {
+  const ports = [], alarms = [], timers = new Map(), records = {}, scripts = [];
+  const tabs = [
+    { id: 1, groupId: 9, windowId: 4, active: false, url },
+    { id: 2, groupId: -1, windowId: 4, active: true, url }
+  ];
+  const groups = [{ id: 9, title: 'AI', windowId: 4 }];
+  let nextTab = 3, nextGroup = 10, seq = 0;
+  const get = id => tabs.find(tab => tab.id === id);
+  const chrome = {
+    action: { setBadgeText() {}, setBadgeBackgroundColor() {} },
+    alarms: {
+      create: (name, when) => alarms.push({ name, ...when }),
+      clear() {}, onAlarm: event()
+    },
+    runtime: {
+      id: 'test', getURL: file => `chrome-extension://test/${file}`, onMessage: event(),
+      connectNative(name) {
+        assert.equal(name, 'com.ghostmac.bridge');
+        const port = {
+          messages: [], onMessage: event(), onDisconnect: event(),
+          postMessage(msg) { this.messages.push(structuredClone(msg)); },
+          disconnect() { this.onDisconnect.emit(); }
+        };
+        ports.push(port);
+        return port;
+      }
+    },
+    storage: {
+      local: { get: loadSettings, set: async () => {} },
+      session: {
+        get: async key => key ? { [key]: records[key] } : structuredClone(records),
+        set: async items => Object.assign(records, items),
+        remove: async key => { delete records[key]; }
+      }
+    },
+    tabs: {
+      query: async filter => structuredClone(tabs.filter(tab => !filter.active || tab.active)),
+      get: async id => {
+        if (!get(id)) throw new Error('Tab not found.');
+        return structuredClone(get(id));
+      },
+      create: async options => {
+        const tab = { id: nextTab++, groupId: -1, windowId: 4, ...options };
+        tabs.push(tab);
+        return structuredClone(tab);
+      },
+      group: async ({ tabIds, groupId }) => {
+        if (groupId === undefined) {
+          groupId = nextGroup++;
+          groups.push({ id: groupId, windowId: 4 });
+        }
+        for (const id of tabIds) get(id).groupId = groupId;
+        return groupId;
+      },
+      remove: async id => {
+        assert.ok(get(id));
+        tabs.splice(tabs.findIndex(t => t.id === id), 1);
+        chrome.tabs.onRemoved.emit(id);
+      },
+      onRemoved: event(), onUpdated: event(), onDetached: event()
+    },
+    tabGroups: {
+      query: async () => structuredClone(groups),
+      update: async (id, changes) => Object.assign(groups.find(g => g.id === id), changes)
+    },
+    scripting: {
+      async executeScript({ target, args, func, world }) {
+        scripts.push({ target, args, world });
+        // 与 Service Worker 隔离，防止意外引用扩展作用域。
+        const inject = vm.runInContext(`(${func.toString()})`, page);
+        return [{ result: await inject(...args) }];
+      }
+    }
+  };
+  const page = vm.createContext({
+    location: new URL(url), Event,
+    document: { body: { innerText: 'alphabet' }, title: 'test', querySelectorAll: () => [] }
+  });
+  const ctx = vm.createContext({
+    chrome, URL, TextEncoder,
+    setTimeout(fn, delay) { timers.set(fn, delay); return fn; },
+    clearTimeout(fn) { timers.delete(fn); },
+    importScripts: file => vm.runInContext(source(file), ctx)
+  });
+  vm.runInContext(source('background.js'), ctx);
+  async function ready() {
+    await tick();
+    ports.at(-1).onMessage.emit({ type: 'ready' });
+  }
+  async function call(action, params = {}) {
+    const id = String(++seq), port = ports.at(-1);
+    port.onMessage.emit({ action, params, id });
+    await tick();
+    const reply = port.messages.find(m => m.id === id);
+    assert.ok(reply, `Missing response for ${action}`);
+    return reply;
+  }
+  function popup(type = 'get_state', data = {}) {
+    return new Promise(resolve => {
+      const sender = { id: chrome.runtime.id, url: chrome.runtime.getURL('popup.html') };
+      chrome.runtime.onMessage.emit({ type, ...data }, sender, state => resolve(structuredClone(state)));
+    });
+  }
+  return { chrome, ports, timers, alarms, tabs, groups, get, scripts, records, page, ready, call, popup };
+}
+
+test('安装权限只包含 HTTP/HTTPS 页面和 Native Messaging', () => {
+  const manifest = JSON.parse(source('manifest.json'));
+  assert.ok(manifest.permissions.includes('nativeMessaging'));
+  assert.deepEqual(manifest.host_permissions, ['http://*/*', 'https://*/*']);
+});
+
+test('握手前不执行命令，掉线重连不并发，不接收旧端口消息', async () => {
+  const { chrome, ports, alarms, tabs, popup } = fixture();
+  await tick();
+  const first = ports[0];
+  const request = { id: 'once', action: 'open_tab', params: { url } };
+  first.onMessage.emit(request);
+  assert.equal((await popup()).connected, false);
+  assert.equal(tabs.length, 2);
+  first.onMessage.emit({ type: 'ready' });
+  assert.equal((await popup()).connected, true);
+  first.onMessage.emit(request);
+  first.onMessage.emit(request);
+  await tick();
+  assert.equal(tabs.length, 3);
+  chrome.runtime.lastError = { message: 'Native host unavailable' };
+  first.disconnect();
+  delete chrome.runtime.lastError;
+  assert.match((await popup()).error, /unavailable/);
+  assert.equal(alarms[0].delayInMinutes, 0.5);
+  chrome.alarms.onAlarm.emit(alarms[0]);
+  await Promise.all([popup('reconnect'), popup('reconnect')]);
+  assert.equal(ports.length, 2);
+  first.onMessage.emit({ type: 'ready' });
+  assert.equal((await popup()).connected, false);
+  ports[1].onMessage.emit({ type: 'ready' });
+  first.onMessage.emit({ ...request, id: 'stale' });
+  assert.equal((await popup()).connected, true);
+  assert.equal(tabs.length, 3);
+});
+
+test('宿主启动超时后丢弃迟到的 ready', async () => {
+  const { ports, timers, popup } = fixture();
+  await tick();
+  const [expire] = [...timers].find(([, delay]) => delay === 10000);
+  expire();
+  ports[0].onMessage.emit({ type: 'ready' });
+  assert.match((await popup()).error, /10 seconds/);
+  assert.equal((await popup()).connected, false);
+});
+
+test('急停恢复前不连接，读取状态失败也按暂停处理', async () => {
+  let restore;
+  const f = fixture(() => new Promise(resolve => { restore = resolve; }));
+  await tick();
+  assert.equal(f.ports.length, 0);
+  restore({ paused: true });
+  await f.ready();
+  assert.match((await f.call('open_tab', { url })).error, /paused/);
+  assert.equal((await f.call('list_tabs')).result.count, 2);
+  const offline = fixture(async () => { throw new Error('Storage offline'); });
+  await offline.ready();
+  assert.equal((await offline.popup()).paused, true);
+  assert.match((await offline.call('close_tab', { tab_id: 1 })).error, /paused/);
+});
+
+test('查找标签期间按下急停，即使立即恢复也不执行旧操作', async () => {
+  const { ready, call, popup, scripts, chrome, get } = fixture();
+  await ready();
+  chrome.tabs.get = async id => {
+    await popup('set_paused', { paused: true });
+    await popup('set_paused', { paused: false });
+    return get(id);
+  };
+  assert.match((await call('click', { tab_id: 2, text: 'send' })).error, /paused/);
+  assert.equal(scripts.length, 0);
+});
+
+test('不复用同名用户分组，清理仅限弹窗列出的、仍在原组的自建标签', async () => {
+  const { ready, call, get, popup, groups, chrome } = fixture();
+  await ready();
+  const open = async options => (await call('open_tab', { url, ...options })).result.tab_id;
+  const first = await open(), moved = await open(), pinned = await open(), renamed = await open({ group_name: 'Research' });
+  const ungrouped = await open({ grouped: false });
+  assert.notEqual(get(first).groupId, get(1).groupId);
+  assert.equal(get(first).groupId, get(moved).groupId);
+  assert.equal(get(ungrouped).groupId, -1);
+  get(2).groupId = get(first).groupId;
+  const { tabIds } = await popup();
+  assert.deepEqual(tabIds, [first, moved, pinned, renamed]);
+  const later = await open();
+  get(moved).groupId = -1;
+  chrome.tabs.onUpdated.emit(moved, { groupId: -1 });
+  get(pinned).pinned = true;
+  groups.find(g => g.id === get(renamed).groupId).title = 'Personal';
+  await popup('close_ai_tabs', { tabIds: [1, 2, ...tabIds] });
+  assert.equal(get(first), undefined);
+  for (const id of [1, 2, moved, pinned, renamed, ungrouped, later]) assert.ok(get(id));
+  assert.deepEqual((await popup()).tabIds, [later]);
+});
+
+test('操作必须给整数 tab_id，只读允许省略但没有活动页时不回退到第一张', async () => {
+  const { ready, call, get, scripts, page } = fixture();
+  await ready();
+  for (const tab_id of [undefined, null, false, '2', 0, 1.5, -1, 2 ** 31]) {
+    for (const action of ['click', 'fill', 'close_tab', 'eval']) {
+      assert.match((await call(action, { tab_id })).error, /tab_id/);
+    }
+  }
+  for (const max_chars of [0, -1, 1.5, '4', 50001]) {
+    assert.match((await call('read_page', { max_chars })).error, /max_chars/);
+  }
+  assert.equal(scripts.length, 0);
+  assert.equal((await call('read_page', { max_chars: 1 })).result.text, 'a');
+  assert.equal((await call('read_page', { max_chars: 50000 })).result.tab_id, 2);
+  page.document.body.innerText = '\u{20000}abc';
+  assert.equal((await call('read_page', { max_chars: 1 })).result.text, '\u{20000}');
+  get(2).active = false;
+  assert.match((await call('read_page')).error, /active tab/);
+});
+
+test('拒绝非网页地址、导航中的目标及注入前刚跳转的页面', async () => {
+  const { ready, call, get, scripts, page } = fixture();
+  await ready();
+  for (const value of ['file:///tmp/local', 'data:,text', 'chrome://settings/', 'about:blank']) {
+    get(2).url = value;
+    assert.ok((await call('open_tab', { url: value })).error);
+    assert.ok((await call('read_page', { tab_id: 2 })).error);
+    assert.ok((await call('eval', { tab_id: 2, expression: '1' })).error);
+  }
+  get(2).url = url;
+  get(2).pendingUrl = url + 'next';
+  assert.match((await call('read_page')).error, /navigating/);
+  assert.equal(scripts.length, 0);
+  delete get(2).pendingUrl;
+  page.location = new URL(url + 'next');
+  assert.match((await call('eval', { tab_id: 2, expression: '1' })).error, /navigated/);
+});
+
+test('点击拒绝空串、含糊文本、重复选择器、隐藏或禁用按钮，用户标签保持未分组', async () => {
+  const { ready, call, page, get } = fixture();
+  await ready();
+  let clicks = 0;
+  const button = {
+    getBoundingClientRect: () => ({ width: 12, height: 12 }), checkVisibility: () => true,
+    matches: () => false, closest: () => null, click: () => clicks++,
+    localName: 'button', innerText: 'Send'
+  };
+  const click = options => call('click', { tab_id: 2, ...options });
+  page.document.querySelectorAll = () => [button];
+  for (const params of [{}, { text: '  ' }, { selector: '#x', text: 'Send' }, { text: 'Sen' }]) {
+    assert.ok((await click(params)).error);
+  }
+  page.document.querySelectorAll = () => [button, button];
+  assert.match((await click({ text: 'send' })).error, /Multiple/);
+  assert.match((await click({ selector: 'button' })).error, /Multiple/);
+  page.document.querySelectorAll = () => [{ ...button, checkVisibility: () => false }];
+  assert.match((await click({ selector: '#send' })).error, /hidden/);
+  page.document.querySelectorAll = () => [{ ...button, matches: () => true }];
+  assert.match((await click({ selector: '#send' })).error, /disabled/);
+  page.document.querySelectorAll = () => [button];
+  assert.equal((await click({ text: ' SeNd ' })).result.ok, true);
+  assert.equal(clicks, 1);
+  assert.equal(get(2).groupId, -1);
+});
+
+test('只给可写输入框赋值，派发 input 和 change，响应不带输入内容', async () => {
+  const { ready, call, page, get } = fixture();
+  await ready();
+  const events = [];
+  class Input {
+    localName = 'input'; type = 'text'; readOnly = true;
+    getBoundingClientRect() { return { width: 120, height: 20 }; }
+    checkVisibility() { return true; }
+    matches(selector) { return selector === 'input,textarea'; }
+    closest() { return null; }
+    cloneNode() { return new Input(); }
+    set value(v) { this.text = v; }
+    get value() { return this.text; }
+    dispatchEvent(evt) { events.push(evt.type); }
+  }
+  const field = new Input();
+  page.HTMLInputElement = Input;
+  page.document.querySelectorAll = () => [field];
+  const fill = () => call('fill', { tab_id: 2, selector: '#name', value: 'sample' });
+  assert.match((await fill()).error, /editable/);
+  field.readOnly = false;
+  const { result } = await fill();
+  assert.equal(result.length, 6);
+  assert.ok(!JSON.stringify(result).includes('sample'));
+  assert.equal(field.value, 'sample');
+  assert.deepEqual(events, ['input', 'change']);
+  assert.equal(get(2).groupId, -1);
+});
+
+test('eval 运行抛错只执行一次，保留表达式与函数体语法，过大返回明确错误', async () => {
+  const { ready, call, page, scripts, get } = fixture();
+  await ready();
+  const run = expression => call('eval', { tab_id: 2, expression });
+  page.count = 0;
+  assert.match((await run('(() => { count++; throw new SyntaxError("failed"); })()')).error, /failed/);
+  assert.equal(page.count, 1);
+  assert.equal((await run('1 + 2')).result.value, 3);
+  assert.equal((await run('return 4;')).result.value, 4);
+  assert.equal((await run('Promise.resolve(5)')).result.value, 5);
+  assert.match((await run('Promise.reject(new Error("failed"))')).error, /failed/);
+  assert.match((await run('"x".repeat(930000)')).error, /too large/);
+  assert.ok(scripts.every(script => script.world === 'MAIN'));
+  assert.equal(get(2).groupId, -1);
+});

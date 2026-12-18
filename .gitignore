@@ -4,3 +4,4 @@
 *.xcodeproj
 *.xcworkspace
 Package.resolved
+dist/

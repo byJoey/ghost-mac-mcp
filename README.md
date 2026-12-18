@@ -1,31 +1,18 @@
 # ghost-mac-mcp
 
-A Swift MCP server for macOS with no third-party packages. It controls desktop apps without moving your physical mouse cursor or raising background windows, and includes a Manifest V3 Chrome extension for background tab control without remote debugging prompts.
+GhostMac is a Swift MCP server for macOS. It can capture a background window, send input to it and return a fresh screenshot. The optional Chrome extension works with individual tabs. Neither component needs a remote debugging port.
+
+**Upgrading from 0.2.x?** Remove the old GhostMac Bridge extension and restart every MCP client using GhostMac. The old WebSocket bridge is gone. Follow the Chrome setup below to install the native host and load the new extension.
 
 ## Install with your AI agent
 
-Copy and paste this prompt into your AI coding agent:
-
 ```text
-Clone https://github.com/byJoey/ghost-mac-mcp.git to ~/ghost-mac-mcp, run `swift build -c release`, register ~/ghost-mac-mcp/.build/release/ghost-mac-mcp as an MCP server named `ghost-mac` in my MCP client config, and give me the path to ~/ghost-mac-mcp/chrome-extension so I can load it in chrome://extensions if I want Chrome tab control.
+Clone https://github.com/byJoey/ghost-mac-mcp.git to ~/ghost-mac-mcp, run `swift build -c release`, and register the absolute path to ~/ghost-mac-mcp/.build/release/ghost-mac-mcp as an MCP server named ghost-mac. Keep my other MCP settings. If I ask for Chrome control, run the same binary with --install-chrome-host and show me the path to chrome-extension/ for Load unpacked.
 ```
 
-## How it works
+## Install manually
 
-- Sends mouse, scroll, and keyboard events directly to a target process with `CGEventPostToPid`, paired with Accessibility actions `AXPress`, `AXValue`, and `AXMenuBar`. For Electron and CEF windows that ignore `CGEventPostToPid`, `click_window` enables Chromium Accessibility and triggers `AXPress` or `AXShowMenu` in the background, falling back to a cursor-restoring HID click only when the window is frontmost.
-- Injects synthetic key-window focus records through `SkyLight` `SLPSPostEventRecordTo` so background windows can receive input without taking foreground focus.
-- Captures individual windows with `ScreenCaptureKit` instead of full-screen screenshots.
-- Exposes a menu bar status item alongside two click-through overlays that follow macOS Light and Dark appearance: a virtual cursor with click ripples (shown only when the target app is frontmost), and a frosted badge pinned to the top-right corner of the controlled window.
-- Creates an optional software virtual monitor through `CGVirtualDisplay` and moves target windows onto it with `SLSMoveWindow`.
-- Runs a loopback WebSocket server on `127.0.0.1:18765` using `Network.framework` so the bundled Manifest V3 Chrome extension can read and interact with background Chrome tabs through `chrome.tabs` and `chrome.scripting`.
-
-## Requirements
-
-- `Package.swift` targets macOS 14 or newer. Testing so far only covers Apple Silicon on macOS 26.7.3.
-- Xcode or Command Line Tools with Swift 6 to build from source.
-- Accessibility and Screen Recording permissions granted to your MCP host app or terminal.
-
-## Build
+Use macOS 14 or newer. The release archive includes the Apple Silicon executable and extension. Extract it to a permanent directory. If you prefer to build from source, install Swift 6 with Xcode or Command Line Tools and run:
 
 ```bash
 git clone https://github.com/byJoey/ghost-mac-mcp.git
@@ -33,9 +20,7 @@ cd ghost-mac-mcp
 swift build -c release
 ```
 
-The compiled binary is written to `.build/release/ghost-mac-mcp`.
-
-## MCP configuration
+Set `command` to the absolute path of your executable. Use the same build for all MCP clients and the Chrome host.
 
 ```json
 {
@@ -47,74 +32,86 @@ The compiled binary is written to `.build/release/ghost-mac-mcp`.
 }
 ```
 
-When the MCP client closes `stdin`, the process exits and removes its menu bar item and overlays.
+Restart your MCP client and call `check_permissions`. Grant Accessibility for desktop control and Screen Recording for screenshots in System Settings > Privacy & Security. Depending on how you launch the server, the entry may be your terminal or MCP host. Only enable this server for clients you trust with your desktop.
 
-## Chrome extension setup
+## Work from a screenshot
 
-To control tabs in your main Chrome profile without remote debugging prompts or debugging banners:
+1. Call `list_windows` and choose a `window_id`. A name or title that matches several windows is not enough.
+2. Call `screenshot_window` with that ID. It returns a JPEG, a `capture_id` and the scale for `click_window`.
+3. Pass the `capture_id` to `computer_actions` in the same MCP session. Use **pixels in the returned image**, starting at the top left. This example clicks a text field and types into it. Replace the coordinates and ID with values from your screenshot.
 
-1. Open `chrome://extensions` in Google Chrome.
-2. Enable Developer mode in the top-right corner.
-3. Click Load unpacked and select the `chrome-extension/` folder from this repository.
+```json
+{
+  "capture_id": "replace-with-the-latest-capture-id",
+  "actions": [
+    {"type": "click", "x": 200, "y": 224},
+    {"type": "type", "text": "Hello"},
+    {"type": "wait", "ms": 250}
+  ]
+}
+```
 
-The extension connects automatically to `ws://127.0.0.1:18765` whenever `ghost-mac-mcp` is running. Tabs opened or mutated by the agent are automatically placed into a blue Chrome tab group named `AI` unless they already belong to another user group. The popup shows connection status, includes a Pause toggle, and provides a button to close all tabs in the `AI` group.
+A successful batch returns the next screenshot and a new ID. Only the latest frame is valid. Its ID expires after 120 seconds and is consumed when execution starts. A new screenshot, another write tool or a pause invalidates it. A batch checks the owner, window ID and bounds before each step. It cannot tell whether page content changed inside an unchanged window. Use separate batches for navigation, confirmation dialogs and actions you cannot undo.
+
+| Action | Parameters |
+| --- | --- |
+| `click` | `x`, `y`, optional `button` of `left` or `right` |
+| `double_click`, `move` | `x`, `y` |
+| `drag` | `path` with 2 to 64 points, each containing `x` and `y` |
+| `scroll` | `x`, `y`, `scroll_x`, `scroll_y` in pixels. Positive values scroll right and down. |
+| `keypress` | `keys`, for example `["cmd", "a"]` or `["Return"]` |
+| `type` | `text` |
+| `wait` | `ms`, 500 by default, up to 2000 |
+| `screenshot` | Optional final step. The batch always captures a fresh frame on success. |
+
+Each batch accepts up to 12 actions, 5 seconds of waits and 2048 UTF-16 code units of text. Invalid steps are rejected before any input. On a runtime error, `completed_actions` counts the steps already dispatched. Some input may have reached the app even if the last step failed. Inspect a new screenshot instead of repeating the batch.
+
+## Chrome setup
+
+Use Google Chrome 120 or newer. The extension can read and change HTTP and HTTPS pages in the profile where you load it. Use one profile at a time.
+
+1. Run `.build/release/ghost-mac-mcp --install-chrome-host` from the source directory, or `./ghost-mac-mcp --install-chrome-host` from the extracted archive. This registers the current executable in Chrome's per-user `NativeMessagingHosts` directory.
+2. Open `chrome://extensions`, enable Developer mode and choose **Load unpacked**. Select `chrome-extension/` from the same build.
+3. Check that the extension popup says **Connected** and `check_permissions` returns `chrome_extension_connected: true`. Reload the extension after replacing the binary. If the path changes, rerun the install command first.
+
+Chrome starts the native host. The host checks the Chrome parent and extension origin. MCP clients communicate with it over a per-user Unix socket and check the peer's user ID and code signing hash. This protects the browser channel from unrelated processes, but anyone able to run the same local executable as you can use its MCP tools.
+
+`chrome_open_tab` groups new tabs under **AI** by default. Pass `grouped: false` to leave a new tab ungrouped. Editing a pre-existing tab never adds it to the cleanup list. **Close grouped GhostMac tabs** only targets tabs created in this browser session that are still in their original group and not pinned. A group name alone does not establish ownership.
+
+For page writes and closing tabs, pass an explicit `tab_id` from `chrome_list_tabs`. `chrome_eval` is disabled unless the MCP client starts GhostMac with `GHOSTMAC_ALLOW_EVAL=1`. Sites may block it through Content Security Policy. To uninstall, remove the extension and run the same executable with `--uninstall-chrome-host`.
 
 ## Tools
 
-| Tool | Purpose |
+| Tools | Use |
 | --- | --- |
-| `check_permissions` | Return Accessibility, Screen Recording, pause state, SkyLight status, virtual display info, and Chrome extension status |
-| `list_windows` | List visible and background windows with `window_id`, `pid`, bounds, and `on_screen` state |
-| `screenshot_window` | Capture a single window and return coordinate mapping |
-| `click_window` | Send left or right mouse clicks to window-relative or screen coordinates; `delivery` selects `auto`, `pid`, `ax`, or `hid` |
-| `scroll_window` | Send scroll wheel deltas to a target window |
-| `type_text` | Send Unicode text to a target process |
-| `press_key` | Send key combos such as `cmd+a`, `Return`, or `Down` to a target process |
-| `get_ui_elements` | Traverse an app's Accessibility tree with depth and node caps |
-| `ax_press` | Trigger `AXPress` on a matched UI element |
-| `ax_set_value` | Write text directly to an editable `AXTextField` or `AXTextArea` |
-| `click_menu` | Trigger localized menu bar paths such as `View > Scientific` |
-| `virtual_display_create` | Create a software virtual monitor |
-| `virtual_display_destroy` | Destroy the active software virtual monitor |
-| `move_window` | Move a window to target coordinates or onto the active virtual display |
-| `chrome_list_tabs` | List open Chrome tabs |
-| `chrome_open_tab` | Open a URL in Chrome, in the background by default |
-| `chrome_close_tab` | Close a Chrome tab by `tab_id` |
-| `chrome_read_page` | Read title, URL, text, and interactive selectors from a Chrome tab |
-| `chrome_click` | Click an element in a Chrome tab by CSS selector or visible text |
-| `chrome_fill` | Fill an input or textarea in a Chrome tab and dispatch `input` and `change` events |
-| `chrome_eval` | Execute JavaScript in a Chrome tab and return the result |
+| `check_permissions`, `list_windows` | Inspect permissions, pause and connection status, window IDs, PIDs and bounds. |
+| `screenshot_window`, `computer_actions` | Capture a single window and act on its pixels. |
+| `click_window`, `scroll_window` | Use logical window points, or screen points with `relative: false`. The standalone scroll tool uses lines, positive up. |
+| `type_text`, `press_key` | Send text or a shortcut to an app or PID. Include `window_id` if the process has multiple windows. |
+| `get_ui_elements`, `ax_press`, `ax_set_value`, `click_menu` | Inspect Accessibility controls, press a unique match, edit a text field or follow an exact menu path such as `View > Scientific`. |
+| `virtual_display_create`, `move_window`, `virtual_display_destroy` | Create a software display, move a window and check its reported position, then remove the display. |
+| `chrome_list_tabs`, `chrome_open_tab`, `chrome_close_tab` | List, open or close Chrome tabs. |
+| `chrome_read_page`, `chrome_click`, `chrome_fill`, `chrome_eval` | Inspect a page, click by unique CSS selector or exact visible text, fill a field or run optional page JavaScript. |
 
-## Menu bar controls
+`click_window` uses process-directed events for native apps and a single Accessibility action for Electron or Chromium in `auto` mode. There is no automatic physical mouse fallback. Use `delivery: "hid"` only if you intend to move the physical cursor briefly. The exact window must be frontmost and the click point unobstructed. `computer_actions` never requests HID and rejects Chromium drag and double-click steps.
 
-Clicking the menu bar icon displays the active app, the last tool call, and toggles for Pause Control, Show Virtual Cursor, Show Window Control Badge, Virtual Display, and Quit.
+## Pause and recovery
 
-Enabling Pause Control blocks mouse, keyboard, Accessibility actions, and `move_window` until resumed. It does not block `virtual_display_create` or `virtual_display_destroy`. Menu text switches between English and Chinese based on the system locale.
+**Pause Control** in the menu bar stops further input from that server, including queued writes and virtual display changes. Resuming does not replay those writes. You can still inspect windows and tabs. The Chrome popup also has a separate **Pause** switch for browser writes. Neither switch undoes events already sent. If you run several MCP clients, each server has its own menu bar item.
 
-## Tested scope and known limits
+The server accepts newline-delimited JSON requests up to 1 MiB. It queues up to 16 outstanding tool calls and runs one at a time. Closing stdin drains accepted requests and exits. Cancel a queued call with `notifications/cancelled`. After a Chrome timeout, inspect the tab before retrying.
 
-Tested on Apple Silicon with macOS 26.7.3 and Swift 6.3.1:
+## Tests and limits
 
-- Verified `check_permissions`, `list_windows`, `screenshot_window`, `click_window`, `scroll_window`, `ax_press`, `click_menu`, and `get_ui_elements` on Calculator, Mail, and Antigravity.
-- Verified background `click_window` (`delivery: "auto"` and `"ax"`) and `get_ui_elements` on Electron apps without raising the window or moving the physical cursor, plus Light and Dark rendering of the window badge overlay.
-- Verified `ax_set_value` and `type_text` with synthetic focus against an off-screen TextEdit window and read the text back.
-- Verified `virtual_display_create`, `move_window`, and `virtual_display_destroy`.
-- Verified the Chrome extension inside Google Chrome: `chrome_list_tabs`, `chrome_open_tab`, `chrome_read_page`, `chrome_click`, `chrome_fill`, and `chrome_close_tab` on GitHub without remote debugging prompts or foreground focus switches.
+Run `Scripts/test-swift.sh` and `node --test Tests/Chrome/*.test.js`. Node is only needed for extension tests. The server has no external Swift packages.
 
-Not tested yet:
+After a release build, run `python3 Tests/Desktop/smoke.py` on a Mac with the permissions above for a desktop check. It opens a temporary AppKit window, sends input only to that window and compares the events it received with the requested coordinates and text.
 
-- `press_key` across different target apps
-- Intel Macs, macOS 14, and macOS 15
-- CEF apps beyond Electron
+On Apple Silicon with macOS 26.7.3 and Swift 6.3.1, an AppKit test window received background clicks at the requested coordinates, a drag, scrolling, Unicode text and key events. Accessibility presses and field writes were read back. Moving that window onto a 1280 × 800 virtual display and removing the display were checked against WindowServer. Chrome 159 was tested in a separate profile with local pages, including pause and grouped-tab cleanup.
 
-Known limits:
-
-- `chrome_eval` is blocked by sites with strict Content Security Policy rules that disallow `unsafe-eval`, such as GitHub. Use `chrome_read_page`, `chrome_click`, and `chrome_fill` on those sites.
-- Electron background clicks rely on Chromium exposing an `AXPress` or `AXShowMenu` action for the element under the point. Canvas regions and plain text nodes without AX actions cannot be clicked in the background; `auto` mode refuses HID fallback unless the target window is frontmost.
-
-- Minimized windows and windows tucked into the Stage Manager sidebar stop compositing frames, so `ScreenCaptureKit` returns blank frames or times out. Accessibility reads and actions still work on those windows.
-- Unfocused SwiftUI Calculator dropped `CGEventPostToPid` keyboard events during testing, while off-screen TextEdit accepted them with synthetic focus. Use `ax_set_value` for text fields where supported.
-- Depends on private or deprecated macOS interfaces: `SLSMainConnectionID`, `SLPSPostEventRecordTo`, `SLSMoveWindow`, `GetProcessForPID`, `CGVirtualDisplay`, and undocumented `CGEventField` values 91 and 92. macOS updates can break these symbols, and binaries using them cannot be distributed on the Mac App Store.
+- Some apps ignore background keyboard or mouse events. An event being posted does not prove the application acted on it. Check the returned screenshot or read the Accessibility tree.
+- Minimized windows and Stage Manager thumbnails may not have a usable frame. A screenshot may be blank or time out.
+- Window routing and virtual displays use private macOS interfaces, including `SkyLight`, `CGEventSetWindowLocation`, event field 51, `_AXUIElementGetWindow` and `CGVirtualDisplay`. System updates can change them. This build has not been tested on Intel, macOS 14 or macOS 15 desktops.
 
 ## License
 

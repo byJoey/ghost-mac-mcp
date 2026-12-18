@@ -1,165 +1,219 @@
+import Darwin
 import Foundation
-import Network
+import Security
 
-final class ChromeBridge {
-    static let shared = ChromeBridge()
+/// Chrome 启动的宿主和各个 MCP 客户端共用一条命令通道。不开放 TCP 端口。
+enum ChromeBridge {
+    static let name = "com.ghostmac.bridge"
+    static let origin = "chrome-extension://koiobnohpdiiopchcokbeopcfofbdgnn/"
+    static let messageLimit = 1024 * 1024
+    static let unavailable = "Chrome is not connected. Run ghost-mac-mcp --install-chrome-host, then reload the GhostMac extension in Chrome."
+    static let uncertain = "Chrome disconnected or timed out. The action may have run. Check the tab before retrying."
 
-    private let queue = DispatchQueue(label: "ghost.mac.chrome.bridge")
-    private var listener: NWListener?
-    private var activeConnection: NWConnection?
-    private var pending: [String: (DispatchSemaphore, Result<[String: Any], Error>?)] = [:]
-    private let lock = NSLock()
-    private(set) var port: UInt16 = 18765
-
-    var isConnected: Bool {
-        lock.lock(); defer { lock.unlock() }
-        return activeConnection != nil
+    struct BridgeError: LocalizedError {
+        let errorDescription: String?
+        init(_ message: String) { errorDescription = message }
     }
 
-    func start(port: UInt16 = 18765) {
-        self.port = port
-        let wsOptions = NWProtocolWebSocket.Options()
-        wsOptions.autoReplyPing = true
-
-        let params = NWParameters.tcp
-        params.allowLocalEndpointReuse = true
-        params.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
-        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: port)!)
-
-        do {
-            let l = try NWListener(using: params)
-            l.newConnectionHandler = { [weak self] conn in
-                self?.acceptConnection(conn)
-            }
-            l.stateUpdateHandler = { _ in }
-            l.start(queue: queue)
-            listener = l
-        } catch {
-            // Port may already be bound by another GhostMac instance; fail gracefully
-        }
+    static func manifest(executable: URL) -> [String: Any] {
+        ["name": name, "description": "GhostMac Chrome Bridge", "type": "stdio",
+         "path": executable.path, "allowed_origins": [origin]]
     }
 
-    private func acceptConnection(_ conn: NWConnection) {
-        conn.stateUpdateHandler = { [weak self] state in
-            guard let self = self else { return }
-            switch state {
-            case .ready:
-                self.lock.lock()
-                if let old = self.activeConnection, old !== conn {
-                    old.cancel()
-                }
-                self.activeConnection = conn
-                self.lock.unlock()
-                self.receiveLoop(conn)
-            case .failed(_), .cancelled:
-                self.lock.lock()
-                if self.activeConnection === conn {
-                    self.activeConnection = nil
-                }
-                self.lock.unlock()
-            default:
-                break
+    static func install(remove: Bool) throws {
+        let fm = FileManager.default
+        let support = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: !remove)
+        let dir = support.appendingPathComponent("Google/Chrome/NativeMessagingHosts", isDirectory: true)
+        let path = dir.appendingPathComponent("\(name).json")
+        if fm.fileExists(atPath: path.path) {
+            let file = try Data(contentsOf: path)
+            guard let old = try JSONSerialization.jsonObject(with: file) as? [String: Any],
+                  old["name"] as? String == name, old["allowed_origins"] as? [String] == [origin] else {
+                throw BridgeError("The existing manifest is not a GhostMac installation: \(path.path)")
             }
         }
-        conn.start(queue: queue)
-    }
-
-    private func receiveLoop(_ conn: NWConnection) {
-        conn.receiveMessage { [weak self] data, context, isComplete, error in
-            guard let self = self else { return }
-            if let data = data, !data.isEmpty {
-                self.handleIncoming(data)
-            }
-            if error == nil {
-                self.receiveLoop(conn)
-            } else {
-                self.lock.lock()
-                if self.activeConnection === conn {
-                    self.activeConnection = nil
-                }
-                self.lock.unlock()
-            }
-        }
-    }
-
-    private func handleIncoming(_ data: Data) {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-        if json["type"] as? String == "ping" {
-            sendRaw(["type": "pong"])
-            return
-        }
-        guard let reqId = json["id"] as? String else { return }
-
-        lock.lock()
-        guard let entry = pending[reqId] else {
-            lock.unlock()
-            return
-        }
-        let result: Result<[String: Any], Error>
-        if let errMsg = json["error"] as? String, !errMsg.isEmpty {
-            result = .failure(NSError(domain: "GhostMacChrome", code: 500, userInfo: [NSLocalizedDescriptionKey: errMsg]))
-        } else if let resDict = json["result"] as? [String: Any] {
-            result = .success(resDict)
+        if remove {
+            if fm.fileExists(atPath: path.path) { try fm.removeItem(at: path) }
         } else {
-            result = .success(["result": json["result"] ?? NSNull()])
+            guard let binary = Bundle.main.executableURL?.resolvingSymlinksInPath(), ownCodeHash != nil else {
+                throw BridgeError("Build and sign the executable before installing the native host.")
+            }
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            let data = try JSONSerialization.data(withJSONObject: manifest(executable: binary), options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: path, options: .atomic)
         }
-        pending[reqId] = (entry.0, result)
-        lock.unlock()
-        entry.0.signal()
+        print("\(remove ? "Removed" : "Installed"): \(path.path)")
     }
 
-    private func sendRaw(_ obj: [String: Any]) {
-        lock.lock()
-        let conn = activeConnection
-        lock.unlock()
-        guard let conn = conn,
-              let data = try? JSONSerialization.data(withJSONObject: obj, options: []) else { return }
-        let meta = NWProtocolWebSocket.Metadata(opcode: .text)
-        let ctx = NWConnection.ContentContext(identifier: "ws-text", metadata: [meta])
-        conn.send(content: data, contentContext: ctx, isComplete: true, completion: .idempotent)
+    // 只在与浏览器同一用户的系统临时目录绑定；不依赖启动器各自设置的 TMPDIR。
+    static func socketPath() throws -> String {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        let n = confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count)
+        guard n > 1, n <= buffer.count else { throw BridgeError("Cannot locate the user temporary directory.") }
+        let root = URL(fileURLWithPath: String(cString: buffer), isDirectory: true).appendingPathComponent("ghostmac", isDirectory: true).path
+        guard mkdir(root, 0o700) == 0 || errno == EEXIST else { throw BridgeError("Cannot create the native host directory.") }
+        var info = stat()
+        guard lstat(root, &info) == 0, info.st_uid == geteuid(), info.st_mode & S_IFMT == S_IFDIR,
+              info.st_mode & 0o077 == 0 else { throw BridgeError("Unsafe native host directory.") }
+        return root + "/bridge.sock"
     }
 
-    func call(action: String, params: [String: Any] = [:], timeout: TimeInterval = 10.0) -> Result<[String: Any], Error> {
-        lock.lock()
-        let conn = activeConnection
-        lock.unlock()
+    private static func codeHash(_ code: SecCode) -> Data? {
+        var info: CFDictionary?
+        var identity: SecStaticCode?
+        guard SecCodeCopyStaticCode(code, [], &identity) == errSecSuccess, let identity,
+              SecCodeCopySigningInformation(identity, [], &info) == errSecSuccess else { return nil }
+        return (info as? [String: Any])?[kSecCodeInfoUnique as String] as? Data
+    }
 
-        guard let conn = conn else {
-            return .failure(NSError(
-                domain: "GhostMacChrome",
-                code: 503,
-                userInfo: [NSLocalizedDescriptionKey: "GhostMac Chrome extension is not connected. Load chrome-extension/ in chrome://extensions and ensure it connects to ws://127.0.0.1:\(port)."]
-            ))
+    private static let ownCodeHash: Data? = {
+        var code: SecCode?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return nil }
+        return codeHash(code)
+    }()
+
+    // 既要核对 UID，也要核对内核给出的对端身份。仅知道套接字路径不能接收浏览器数据。
+    static func trustedPeer(_ fd: Int32) -> Bool {
+        var user: uid_t = 0, group: gid_t = 0
+        var token = audit_token_t()
+        var size = socklen_t(MemoryLayout.size(ofValue: token))
+        guard getpeereid(fd, &user, &group) == 0, user == geteuid(),
+              getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &size) == 0,
+              size == MemoryLayout.size(ofValue: token), let ownCodeHash else { return false }
+        var code: SecCode?
+        let attributes = [kSecGuestAttributeAudit as String: withUnsafeBytes(of: token) { Data($0) }]
+        guard SecCodeCopyGuestWithAttributes(nil, attributes as CFDictionary, [], &code) == errSecSuccess,
+              let code, codeHash(code) == ownCodeHash else { return false }
+        return SecCodeCheckValidity(code, [], nil) == errSecSuccess
+    }
+
+    static func trustedChrome() -> Bool {
+        var code: SecCode?, requirement: SecRequirement?
+        let rule = "anchor apple generic and certificate leaf[subject.OU] = \"EQHXZ8M8AV\" and identifier \"com.google.Chrome\""
+        let attributes = [kSecGuestAttributePid as String: getppid()]
+        guard SecCodeCopyGuestWithAttributes(nil, attributes as CFDictionary, [], &code) == errSecSuccess,
+              let code, SecRequirementCreateWithString(rule as CFString, [], &requirement) == errSecSuccess,
+              let requirement else { return false }
+        return SecCodeCheckValidity(code, [], requirement) == errSecSuccess
+    }
+
+    static func withAddress<T>(_ path: String, _ body: (UnsafePointer<sockaddr>, socklen_t) throws -> T) throws -> T {
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let bytes = path.utf8CString
+        guard bytes.count <= MemoryLayout.size(ofValue: address.sun_path) else { throw BridgeError("Socket path is too long.") }
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes.map { UInt8(bitPattern: $0) }) }
+        let length = socklen_t(MemoryLayout.size(ofValue: address))
+        address.sun_len = UInt8(length)
+        return try withUnsafePointer(to: &address) { p in
+            try p.withMemoryRebound(to: sockaddr.self, capacity: 1) { try body($0, length) }
         }
+    }
 
-        let reqId = UUID().uuidString
-        let sem = DispatchSemaphore(value: 0)
-        lock.lock()
-        pending[reqId] = (sem, nil)
-        lock.unlock()
-
-        let payload: [String: Any] = [
-            "id": reqId,
-            "action": action,
-            "params": params
-        ]
-        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: []) else {
-            lock.lock(); pending.removeValue(forKey: reqId); lock.unlock()
-            return .failure(NSError(domain: "GhostMacChrome", code: 400, userInfo: [NSLocalizedDescriptionKey: "Failed to encode command"]))
+    // 两侧都用 Native Messaging 的长度前缀，短读和半包要继续读，不能把残帧当作下一条消息。
+    private static func wait(_ fd: Int32, event: Int16, until deadline: TimeInterval) throws {
+        var item = pollfd(fd: fd, events: event, revents: 0)
+        while true {
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else { throw BridgeError(uncertain) }
+            let count = poll(&item, 1, Int32(min(60_000, ceil(remaining * 1000))))
+            if count < 0 && errno == EINTR { continue }
+            guard count > 0, item.revents & event != 0 else { throw BridgeError(uncertain) }
+            return
         }
+    }
 
-        let meta = NWProtocolWebSocket.Metadata(opcode: .text)
-        let ctx = NWConnection.ContentContext(identifier: "ws-cmd", metadata: [meta])
-        conn.send(content: data, contentContext: ctx, isComplete: true, completion: .contentProcessed { _ in })
-
-        let waitResult = sem.wait(timeout: .now() + timeout)
-        lock.lock()
-        let resolved = pending.removeValue(forKey: reqId)?.1
-        lock.unlock()
-
-        if waitResult == .timedOut {
-            return .failure(NSError(domain: "GhostMacChrome", code: 504, userInfo: [NSLocalizedDescriptionKey: "Chrome extension timed out after \(Int(timeout))s on action '\(action)'."]))
+    static func readMessage(_ fd: Int32, until deadline: TimeInterval) throws -> [String: Any] {
+        func readBytes(_ count: Int) throws -> Data {
+            var data = Data(count: count)
+            try data.withUnsafeMutableBytes { (p: UnsafeMutableRawBufferPointer) in
+                var index = 0
+                while index < count {
+                    try wait(fd, event: Int16(POLLIN), until: deadline)
+                    let n = read(fd, p.baseAddress?.advanced(by: index), count - index)
+                    if n < 0 && (errno == EINTR || errno == EAGAIN) { continue }
+                    guard n > 0 else { throw BridgeError(uncertain) }
+                    index += n
+                }
+            }
+            return data
         }
-        return resolved ?? .failure(NSError(domain: "GhostMacChrome", code: 500, userInfo: [NSLocalizedDescriptionKey: "Empty response from Chrome extension."]))
+        let header = try readBytes(4)
+        let count = Int(header.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) })
+        guard (1...messageLimit).contains(count) else { throw BridgeError("Invalid native message length.") }
+        guard let object = try JSONSerialization.jsonObject(with: readBytes(count)) as? [String: Any] else {
+            throw BridgeError("Invalid native message.")
+        }
+        return object
+    }
+
+    static func writeMessage(_ message: [String: Any], to fd: Int32, until deadline: TimeInterval) throws {
+        let payload = try JSONSerialization.data(withJSONObject: message, options: .withoutEscapingSlashes)
+        guard payload.count <= messageLimit else { throw BridgeError("Native message exceeds 1 MiB.") }
+        var data = withUnsafeBytes(of: UInt32(payload.count)) { Data($0) }
+        data.append(payload)
+        try data.withUnsafeBytes { buffer in
+            var index = 0
+            while index < buffer.count {
+                try wait(fd, event: Int16(POLLOUT), until: deadline)
+                let n = write(fd, buffer.baseAddress?.advanced(by: index), min(8192, buffer.count - index))
+                if n < 0 && (errno == EINTR || errno == EAGAIN) { continue }
+                guard n > 0 else { throw BridgeError(uncertain) }
+                index += n
+            }
+        }
+    }
+
+    static func nonblocking(_ fd: Int32) throws {
+        let flags = fcntl(fd, F_GETFL)
+        guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else { throw BridgeError(unavailable) }
+    }
+
+    private static func openConnection() throws -> Int32 {
+        let path = try socketPath()
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw BridgeError(unavailable) }
+        do {
+            try nonblocking(fd)
+            if try withAddress(path, { Darwin.connect(fd, $0, $1) }) != 0 {
+                guard errno == EINPROGRESS else { throw BridgeError(unavailable) }
+                try wait(fd, event: Int16(POLLOUT), until: ProcessInfo.processInfo.systemUptime + 1)
+                var error: Int32 = 0, size = socklen_t(MemoryLayout<Int32>.size)
+                guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) == 0, error == 0 else { throw BridgeError(unavailable) }
+            }
+            guard trustedPeer(fd) else { throw BridgeError("Untrusted Chrome host. Reload the extension and use the same GhostMac binary for all clients.") }
+            return fd
+        } catch {
+            close(fd)
+            throw error
+        }
+    }
+
+    static var isConnected: Bool {
+        guard let fd = try? openConnection() else { return false }
+        defer { close(fd) }
+        let reply = try? readMessage(fd, until: ProcessInfo.processInfo.systemUptime + 1)
+        return reply?["type"] as? String == "ready"
+    }
+
+    static func call(action: String, params: [String: Any] = [:]) -> Result<[String: Any], Error> {
+        Result {
+            let fd = try openConnection()
+            defer { close(fd) }
+            let deadline = ProcessInfo.processInfo.systemUptime + 12
+            let id = UUID().uuidString
+            // 宿主空闲才允许下发，等待期间发生的急停不能被跨进程排队吞掉。
+            let greeting = try readMessage(fd, until: deadline)
+            guard greeting["type"] as? String == "ready" else { throw BridgeError(unavailable) }
+            if action != "list_tabs" && action != "read_page" && ControlGate.isBlocked {
+                throw BridgeError("Control is paused or this request was cancelled.")
+            }
+            try writeMessage(["id": id, "action": action, "params": params], to: fd, until: deadline)
+            let response = try readMessage(fd, until: deadline)
+            guard response["id"] as? String == id else { throw BridgeError(uncertain) }
+            if let error = response["error"] as? String { throw BridgeError(error) }
+            guard let result = response["result"] as? [String: Any] else { throw BridgeError(uncertain) }
+            return result
+        }
     }
 }

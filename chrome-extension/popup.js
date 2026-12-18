@@ -1,51 +1,49 @@
-function render(state) {
-  const dot = document.getElementById("dot");
-  const status = document.getElementById("status");
-  const endpoint = document.getElementById("endpoint");
-  const last = document.getElementById("last");
-  const aiTabs = document.getElementById("aiTabs");
-  const pauseBtn = document.getElementById("pauseBtn");
-  const closeAiBtn = document.getElementById("closeAiBtn");
+const dot = document.getElementById('dot');
+const statusLabel = document.getElementById('status');
+const last = document.getElementById('last');
+const aiTabs = document.getElementById('aiTabs');
+const error = document.getElementById('error');
+const pauseBtn = document.getElementById('pauseBtn');
+const reconnectBtn = document.getElementById('reconnectBtn');
+const closeAiBtn = document.getElementById('closeAiBtn');
+let state;
+let refreshTimer;
+let revision = 0;
 
-  dot.className = "dot";
-  if (state.paused) {
-    dot.classList.add("paused");
-    status.textContent = "Paused";
-    pauseBtn.textContent = "Resume";
-  } else if (state.connected) {
-    dot.classList.add("on");
-    status.textContent = "Connected";
-    pauseBtn.textContent = "Pause";
-  } else {
-    status.textContent = "Disconnected";
-    pauseBtn.textContent = "Pause";
+async function update(request = { type: 'get_state' }) {
+  clearTimeout(refreshTimer);
+  const current = ++revision;
+  const response = await chrome.runtime.sendMessage(request).catch(err => ({ error: err.message }));
+  if (current !== revision) return;
+  error.textContent = response?.error || '';
+  error.hidden = !error.textContent;
+  if (!response?.tabIds) {
+    closeAiBtn.disabled = true;
+    reconnectBtn.disabled = false;
+    return;
   }
-
-  endpoint.textContent = state.wsUrl || "ws://127.0.0.1:18765";
-  last.textContent = state.lastAction || "None";
-  const count = typeof state.aiTabs === "number" ? state.aiTabs : 0;
-  aiTabs.textContent = String(count);
-  closeAiBtn.disabled = count === 0;
+  state = response;
+  dot.className = state.paused ? 'dot paused' : state.connected ? 'dot on' : 'dot';
+  statusLabel.textContent = state.paused ? 'Paused' : state.connected ? 'Connected' : state.connecting ? 'Connecting' : 'Disconnected';
+  pauseBtn.textContent = state.paused ? 'Resume' : 'Pause';
+  pauseBtn.disabled = false;
+  reconnectBtn.disabled = state.connected || state.connecting;
+  last.textContent = state.lastAction;
+  aiTabs.textContent = String(state.tabIds.length);
+  closeAiBtn.disabled = !state.tabIds.length;
+  if (state.connecting) refreshTimer = setTimeout(update, 500);
 }
 
-chrome.runtime.sendMessage({ type: "get_state" }, (state) => {
-  if (state) render(state);
+pauseBtn.addEventListener('click', () => {
+  pauseBtn.disabled = true;
+  update({ type: 'set_paused', paused: !state.paused });
 });
-
-document.getElementById("pauseBtn").addEventListener("click", () => {
-  chrome.runtime.sendMessage({ type: "toggle_pause" }, (state) => {
-    if (state) render(state);
-  });
+reconnectBtn.addEventListener('click', () => {
+  reconnectBtn.disabled = true;
+  update({ type: 'reconnect' });
 });
-
-document.getElementById("reconnectBtn").addEventListener("click", () => {
-  chrome.runtime.sendMessage({ type: "reconnect" }, (state) => {
-    if (state) render(state);
-  });
+closeAiBtn.addEventListener('click', () => {
+  closeAiBtn.disabled = true;
+  update({ type: 'close_ai_tabs', tabIds: state.tabIds });
 });
-
-document.getElementById("closeAiBtn").addEventListener("click", () => {
-  chrome.runtime.sendMessage({ type: "close_ai_tabs" }, (state) => {
-    if (state) render(state);
-  });
-});
+update();

@@ -51,7 +51,7 @@ enum WindowCapture {
                 continue
             }
 
-            if bounds.width < 100 || bounds.height < 60 { continue }
+            if !validFrame(bounds) || bounds.width < 100 || bounds.height < 60 { continue }
 
             let title = (item[kCGWindowName as String] as? String) ?? ""
             let isOnScreen = (item[kCGWindowIsOnscreen as String] as? Bool) ?? false
@@ -85,95 +85,120 @@ enum WindowCapture {
     }
 
     static func resolveWindow(windowId: Int?, app: String?, title: String? = nil) -> WindowInfo? {
-        let all = listWindows(appFilter: windowId == nil ? app : nil)
-        if let wid = windowId {
-            return all.first(where: { Int($0.windowId) == wid })
+        selectWindow(listWindows(), windowId: windowId, app: app, title: title) { pid in
+            guard let running = NSRunningApplication(processIdentifier: pid) else { return [] }
+            return [running.localizedName, running.bundleIdentifier].compactMap { $0 }
         }
-        var candidates = all
-        if let title = title, !title.isEmpty {
-            let t = title.lowercased()
-            let matched = candidates.filter { $0.title.lowercased().contains(t) }
-            if !matched.isEmpty {
-                candidates = matched
-            }
+    }
+
+    // 先匹配应用再应用窗口条件。指定的任何一项不匹配，都不能扩大查找范围。
+    static func selectWindow(_ windows: [WindowInfo], windowId: Int?, app: String?, title: String?,
+                             aliases: (pid_t) -> [String] = { _ in [] }) -> WindowInfo? {
+        guard windowId != nil || app != nil else { return nil }
+        var candidates = windows
+        if let app {
+            candidates = bestMatches(candidates, query: app) { [$0.appName] + aliases($0.pid) }
         }
-        // Prefer largest non-tiny window that is onScreen, otherwise largest window
-        return candidates.sorted { a, b in
-            if a.isOnScreen != b.isOnScreen { return a.isOnScreen }
-            return (a.bounds.width * a.bounds.height) > (b.bounds.width * b.bounds.height)
-        }.first
+        if let windowId {
+            guard windowId > 0 else { return nil }
+            candidates = candidates.filter { Int($0.windowId) == windowId }
+        }
+        if let title {
+            candidates = bestMatches(candidates, query: title) { [$0.title] }
+        }
+        return candidates.count == 1 ? candidates.first : nil
+    }
+
+    private static func bestMatches<T>(_ items: [T], query: String, names: (T) -> [String]) -> [T] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return [] }
+        var exact = [T](), partial = [T]()
+        for item in items {
+            let fields = names(item).map { $0.lowercased() }
+            if fields.contains(needle) { exact.append(item) }
+            else if fields.contains(where: { $0.contains(needle) }) { partial.append(item) }
+        }
+        return exact.isEmpty ? partial : exact
     }
 
     static func resolvePid(pid: Int?, app: String?) -> (pid: pid_t, appName: String)? {
-        if let p = pid {
-            let name = NSRunningApplication(processIdentifier: pid_t(p))?.localizedName ?? "PID \(p)"
-            return (pid_t(p), name)
+        guard pid != nil || app != nil else { return nil }
+        var apps = NSWorkspace.shared.runningApplications.filter { !$0.isTerminated && $0.processIdentifier > 0 }
+        if let app {
+            apps = bestMatches(apps, query: app) { [$0.localizedName, $0.bundleIdentifier].compactMap { $0 } }
         }
-        if let app = app, !app.isEmpty {
-            let needle = app.lowercased()
-            for running in NSWorkspace.shared.runningApplications {
-                let loc = running.localizedName?.lowercased() ?? ""
-                let bid = running.bundleIdentifier?.lowercased() ?? ""
-                if loc.contains(needle) || bid.contains(needle) {
-                    return (running.processIdentifier, running.localizedName ?? app)
-                }
-            }
-            if let win = resolveWindow(windowId: nil, app: app) {
-                return (win.pid, win.appName)
-            }
+        if let pid {
+            guard let id = pid_t(exactly: pid), id > 0 else { return nil }
+            apps = apps.filter { $0.processIdentifier == id }
         }
-        return nil
+        guard apps.count == 1, let target = apps.first, !target.isTerminated else { return nil }
+        return (target.processIdentifier, target.localizedName ?? "PID \(target.processIdentifier)")
     }
 
-    static func captureWindow(window: WindowInfo, maxDimension: Int = 1440) -> Result<(base64: String, imgWidth: Int, imgHeight: Int), Error> {
-        let sem = DispatchSemaphore(value: 0)
-        var outcome: Result<(base64: String, imgWidth: Int, imgHeight: Int), Error> = .failure(
-            NSError(domain: "GhostMac", code: -1, userInfo: [NSLocalizedDescriptionKey: "ScreenCaptureKit timed out"])
-        )
+    struct Capture {
+        let base64: String
+        let imgWidth: Int
+        let imgHeight: Int
+        let frame: CGRect
+    }
 
-        Task {
+    private static let captureSlot = DispatchSemaphore(value: 1)
+
+    static func captureWindow(window: WindowInfo, maxDimension: Int = 1440) -> Result<Capture, Error> {
+        guard CGPreflightScreenCaptureAccess() else {
+            return .failure(failure(403, "Screen Recording permission is required for the MCP host."))
+        }
+        // 系统请求取消后也可能稍后才回调。旧任务未退出前不再分配新的截屏缓冲。
+        guard captureSlot.wait(timeout: .now()) == .success else {
+            return .failure(failure(503, "A previous capture has not finished. Try again later."))
+        }
+        let done = DispatchSemaphore(value: 0)
+        var outcome: Result<Capture, Error>?
+        let task = Task {
+            defer { captureSlot.signal(); done.signal() }
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-                guard let scWin = content.windows.first(where: { $0.windowID == window.windowId }) else {
-                    outcome = .failure(NSError(
-                        domain: "GhostMac",
-                        code: 404,
-                        userInfo: [NSLocalizedDescriptionKey: "Window \(window.windowId) not found in ScreenCaptureKit (it may be minimized or closed)."]
-                    ))
-                    sem.signal()
-                    return
+                try Task.checkCancellation()
+                guard let scWin = content.windows.first(where: { $0.windowID == window.windowId }),
+                      scWin.owningApplication?.processID == window.pid, validFrame(scWin.frame) else {
+                    throw failure(404, "Window is closed, minimized or no longer belongs to the target process.")
                 }
-
                 let filter = SCContentFilter(desktopIndependentWindow: scWin)
                 let config = SCStreamConfiguration()
-                let scale: CGFloat = 2.0
-                var targetW = scWin.frame.width * scale
-                var targetH = scWin.frame.height * scale
+                let frame = scWin.frame
                 let maxDim = CGFloat(max(256, min(maxDimension, 4096)))
-                if max(targetW, targetH) > maxDim {
-                    let ratio = maxDim / max(targetW, targetH)
-                    targetW = floor(targetW * ratio)
-                    targetH = floor(targetH * ratio)
-                }
-                config.width = max(1, Int(targetW))
-                config.height = max(1, Int(targetH))
+                let scale = min(max(1, CGFloat(filter.pointPixelScale)), maxDim / max(frame.width, frame.height))
+                config.width = max(1, Int((frame.width * scale).rounded()))
+                config.height = max(1, Int((frame.height * scale).rounded()))
                 config.showsCursor = false
                 config.scalesToFit = true
-
-                let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-                if let jpegData = encodeJPEG(cgImage: cgImage, quality: 0.82) {
-                    outcome = .success((jpegData.base64EncodedString(), cgImage.width, cgImage.height))
-                } else {
-                    outcome = .failure(NSError(domain: "GhostMac", code: 500, userInfo: [NSLocalizedDescriptionKey: "Failed to encode JPEG"]))
+                config.ignoreShadowsSingleWindow = true
+                let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+                try Task.checkCancellation()
+                guard let jpeg = encodeJPEG(cgImage: image, quality: 0.82) else {
+                    throw failure(500, "Failed to encode JPEG")
                 }
+                outcome = .success(Capture(base64: jpeg.base64EncodedString(), imgWidth: image.width,
+                                           imgHeight: image.height, frame: frame))
             } catch {
                 outcome = .failure(error)
             }
-            sem.signal()
         }
+        guard done.wait(timeout: .now() + 10) == .success else {
+            task.cancel()
+            return .failure(failure(504, "ScreenCaptureKit timed out. Check that the window is not minimized."))
+        }
+        return outcome ?? .failure(failure(500, "ScreenCaptureKit did not return a frame."))
+    }
 
-        _ = sem.wait(timeout: .now() + 10.0)
-        return outcome
+    static func validFrame(_ frame: CGRect) -> Bool {
+        let values = [frame.origin.x, frame.origin.y, frame.size.width, frame.size.height]
+        return values.allSatisfy { $0.isFinite && abs($0) <= CGFloat(Int32.max) }
+            && frame.size.width > 0 && frame.size.height > 0
+    }
+
+    private static func failure(_ code: Int, _ message: String) -> NSError {
+        NSError(domain: "GhostMac", code: code, userInfo: [NSLocalizedDescriptionKey: message])
     }
 
     private static func encodeJPEG(cgImage: CGImage, quality: CGFloat) -> Data? {

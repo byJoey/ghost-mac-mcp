@@ -77,6 +77,8 @@
       font-weight: 500;
       cursor: pointer;
     }
+    #error { overflow-wrap: anywhere; margin-top: 6px; }
+    button:disabled { opacity: 0.55; cursor: default; }
     button:hover { background: var(--btn-hover); }
     button.primary {
       background: var(--primary-bg);
@@ -91,16 +93,17 @@
     <div><span id="dot" class="dot"></span><span id="status">Disconnected</span></div>
   </div>
   <div class="meta">
-    <div>Endpoint: <span id="endpoint">ws://127.0.0.1:18765</span></div>
+    <div>Host: com.ghostmac.bridge</div>
     <div>Last action: <span id="last">None</span></div>
-    <div>AI group tabs: <span id="aiTabs">0</span></div>
+    <div>Grouped GhostMac tabs: <span id="aiTabs">0</span></div>
+    <div id="error" role="status" hidden></div>
   </div>
   <div class="actions">
-    <button id="pauseBtn" class="primary">Pause</button>
+    <button id="pauseBtn" class="primary" disabled>Pause</button>
     <button id="reconnectBtn">Reconnect</button>
   </div>
   <div class="actions" style="margin-top: 8px;">
-    <button id="closeAiBtn">Close AI Tabs</button>
+    <button id="closeAiBtn" disabled>Close grouped GhostMac tabs</button>
   </div>
   <script src="popup.js"></script>
 </body>

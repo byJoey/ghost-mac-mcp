@@ -91,6 +91,7 @@ final class WindowBadgeController {
     static let shared = WindowBadgeController()
 
     private struct BadgeEntry {
+        let token: UUID
         let panel: NSPanel
         var hideWork: DispatchWorkItem?
     }
@@ -101,6 +102,7 @@ final class WindowBadgeController {
     func showBadge(for window: WindowInfo) {
         guard StatusBarController.shared.showWindowBadge else { return }
         DispatchQueue.main.async { [weak self] in
+            guard StatusBarController.shared.showWindowBadge else { return }
             self?.presentBadge(windowId: window.windowId, bounds: window.bounds)
         }
     }
@@ -171,12 +173,14 @@ final class WindowBadgeController {
             panel = p
         }
 
+        let token = UUID()
         let hideWork = DispatchWorkItem { [weak self] in
-            guard let self = self, let entry = self.entries[windowId] else { return }
+            guard let self = self, let entry = self.entries[windowId], entry.token == token else { return }
             NSAnimationContext.runAnimationGroup({ ctx in
                 ctx.duration = 0.25
                 entry.panel.animator().alphaValue = 0.0
             }, completionHandler: {
+                guard self.entries[windowId]?.token == token else { return }
                 entry.panel.orderOut(nil)
                 self.entries.removeValue(forKey: windowId)
                 if self.entries.isEmpty {
@@ -185,7 +189,7 @@ final class WindowBadgeController {
                 }
             })
         }
-        entries[windowId] = BadgeEntry(panel: panel, hideWork: hideWork)
+        entries[windowId] = BadgeEntry(token: token, panel: panel, hideWork: hideWork)
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: hideWork)
 
         ensureTrackTimer()

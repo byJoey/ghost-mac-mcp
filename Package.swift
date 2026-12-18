@@ -18,9 +18,10 @@ let package = Package(
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("ScreenCaptureKit"),
                 .linkedFramework("QuartzCore"),
-                .linkedFramework("Network")
+                .linkedFramework("Security")
             ]
-        )
+        ),
+        .testTarget(name: "GhostMacMCPTests", dependencies: ["GhostMacMCP"])
     ],
     swiftLanguageModes: [.v5]
 )

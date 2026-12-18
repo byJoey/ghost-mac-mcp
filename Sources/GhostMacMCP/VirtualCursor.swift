@@ -193,7 +193,7 @@ final class VirtualCursorController {
     func animateMove(to cgPoint: CGPoint, label: String, pid: pid_t) {
         guard StatusBarController.shared.showVirtualCursor else { return }
         DispatchQueue.main.async { [weak self] in
-            guard let self = self, self.isAppFrontmost(pid) else { return }
+            guard let self = self, self.isAppFrontmost(pid), StatusBarController.shared.showVirtualCursor, !ControlGate.isBlocked else { return }
             self.movePanel(to: cgPoint, label: label, withRipple: false)
         }
     }
@@ -202,7 +202,7 @@ final class VirtualCursorController {
         guard StatusBarController.shared.showVirtualCursor else { return }
         let sem = DispatchSemaphore(value: 0)
         DispatchQueue.main.async { [weak self] in
-            guard let self = self, self.isAppFrontmost(pid) else {
+            guard let self = self, self.isAppFrontmost(pid), StatusBarController.shared.showVirtualCursor, !ControlGate.isBlocked else {
                 sem.signal()
                 return
             }

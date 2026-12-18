@@ -22,13 +22,11 @@ final class StatusBarController: NSObject {
     private var idleWorkItem: DispatchWorkItem?
 
     private let lock = NSLock()
-    private var _isPaused = false
     private var _showVirtualCursor = true
     private var _showWindowBadge = true
 
     var isPaused: Bool {
-        lock.lock(); defer { lock.unlock() }
-        return _isPaused
+        ControlGate.snapshot().paused
     }
 
     var showVirtualCursor: Bool {
@@ -136,10 +134,12 @@ final class StatusBarController: NSObject {
     }
 
     @objc private func togglePause() {
-        lock.lock()
-        _isPaused.toggle()
-        let paused = _isPaused
-        lock.unlock()
+        let paused = ControlGate.toggle()
+        if paused {
+            VirtualCursorController.shared.hideImmediately()
+            WindowBadgeController.shared.hideAllImmediately()
+        }
+        virtualDisplayMenuItem.isEnabled = !paused
 
         pauseMenuItem.state = paused ? .on : .off
         statusMenuItem.title = paused
@@ -179,11 +179,16 @@ final class StatusBarController: NSObject {
     }
 
     @objc private func toggleVirtualDisplay() {
-        if VirtualDisplayManager.shared.isActive {
-            _ = VirtualDisplayManager.shared.destroy()
-        } else {
-            DispatchQueue.global(qos: .userInitiated).async {
-                _ = VirtualDisplayManager.shared.create()
+        let stamp = ControlGate.snapshot()
+        guard !stamp.paused else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            ControlGate.run(stamp) {
+                guard !ControlGate.isBlocked else { return }
+                if VirtualDisplayManager.shared.isActive {
+                    _ = VirtualDisplayManager.shared.destroy()
+                } else {
+                    _ = VirtualDisplayManager.shared.create()
+                }
             }
         }
     }

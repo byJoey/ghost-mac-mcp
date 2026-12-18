@@ -3,407 +3,160 @@ import AppKit
 import CoreGraphics
 import ApplicationServices
 
+extension MCPToolResult {
+    static func failure(_ message: String) -> Self { .text(message, isError: true) }
+
+    static func from(_ result: Result<[String: Any], Error>) -> Self {
+        switch result {
+        case .success(let data): return .json(data)
+        case .failure(let error): return .failure(error.localizedDescription)
+        }
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var server: MCPServer?
+    private let computer = ComputerActions()
+    private let reads: Set<String> = ["check_permissions", "list_windows", "screenshot_window", "get_ui_elements", "chrome_list_tabs", "chrome_read_page"]
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         StatusBarController.shared.setup()
-        ChromeBridge.shared.start(port: 18765)
         let mcp = MCPServer(toolExecutor: handleToolCall)
         server = mcp
         mcp.start()
     }
 
     private func handleToolCall(name: String, args: [String: Any]) -> MCPToolResult {
+        if !reads.contains(name) && ControlGate.isBlocked {
+            return .failure("Control paused or request cancelled. Issue a new request after resuming.")
+        }
+        if !reads.contains(name) && name != "computer_actions" { computer.invalidate() }
+        let targetApp = args["app"] as? String
+        let wid = args["window_id"] as? Int
+        let title = args["title"] as? String
+        let role = args["role"] as? String
+        let x = args["x"] as? Double, y = args["y"] as? Double
+        let relative = args["relative"] as? Bool ?? true
         switch name {
         case "check_permissions":
-            let ax = AXIsProcessTrusted()
-            let screen = CGPreflightScreenCaptureAccess()
             return .json([
-                "accessibility": ax,
-                "screen_recording": screen,
-                "paused_by_user": StatusBarController.shared.isPaused,
+                "accessibility": AXIsProcessTrusted(), "screen_recording": CGPreflightScreenCaptureAccess(),
+                "post_events": CGPreflightPostEventAccess(), "window_pointer_routing": GhostInput.canRoutePointer, "paused_by_user": ControlGate.snapshot().paused,
                 "virtual_cursor_enabled": StatusBarController.shared.showVirtualCursor,
                 "skylight_background_focus": SkyLightBridge.shared.isAvailable,
                 "virtual_display": VirtualDisplayManager.shared.info,
-                "chrome_extension_connected": ChromeBridge.shared.isConnected,
-                "chrome_bridge_port": Int(ChromeBridge.shared.port)
+                "chrome_extension_connected": ChromeBridge.isConnected,
+                "chrome_bridge": "native_messaging",
+                "chrome_eval_enabled": ProcessInfo.processInfo.environment["GHOSTMAC_ALLOW_EVAL"] == "1"
             ])
-
         case "list_windows":
-            let app = args["app"] as? String
-            let windows = WindowCapture.listWindows(appFilter: app)
-            return .json([
-                "count": windows.count,
-                "windows": windows.map { $0.toDict() }
-            ])
-
-        case "screenshot_window":
-            let wid = args["window_id"] as? Int
-            let app = args["app"] as? String
-            let title = args["title"] as? String
-            let maxDim = args["max_dimension"] as? Int ?? 1440
-
-            guard let win = WindowCapture.resolveWindow(windowId: wid, app: app, title: title) else {
-                return .text("Window not found (app=\(app ?? "nil"), window_id=\(wid.map(String.init) ?? "nil")).", isError: true)
+            let windows = WindowCapture.listWindows(appFilter: targetApp)
+            return .json(["count": windows.count, "windows": windows.map { $0.toDict() }])
+        case "computer_actions":
+            return computer.perform(args)
+        case "screenshot_window", "click_window", "scroll_window", "move_window":
+            guard let win = WindowCapture.resolveWindow(windowId: wid, app: targetApp, title: title) else {
+                return .failure("No unique window matches all supplied fields. Use list_windows and specify window_id.")
             }
-
-            StatusBarController.shared.beginActivity(app: win.appName, action: "screenshot_window")
+            StatusBarController.shared.beginActivity(app: win.appName, action: name)
+            defer { StatusBarController.shared.endActivity() }
             WindowBadgeController.shared.showBadge(for: win)
-            defer { StatusBarController.shared.endActivity() }
-
-            switch WindowCapture.captureWindow(window: win, maxDimension: maxDim) {
-            case .success(let img):
-                let scaleX = Double(win.bounds.width) / Double(max(1, img.imgWidth))
-                let scaleY = Double(win.bounds.height) / Double(max(1, img.imgHeight))
-                let caption = """
-                Captured window_id=\(win.windowId) (\(win.appName) - \(win.title)) in background without focusing.
-                Image: \(img.imgWidth)x\(img.imgHeight) px | Window logical bounds: x=\(Int(win.bounds.origin.x)), y=\(Int(win.bounds.origin.y)), w=\(Int(win.bounds.width)), h=\(Int(win.bounds.height))
-                Relative click mapping: rel_x = image_x * \(String(format: "%.4f", scaleX)), rel_y = image_y * \(String(format: "%.4f", scaleY))
-                """
-                return .image(base64: img.base64, mimeType: "image/jpeg", caption: caption)
-            case .failure(let err):
-                return .text("Failed to capture window: \(err.localizedDescription)", isError: true)
+            if name == "screenshot_window" {
+                return computer.screenshot(win, maxDimension: args["max_dimension"] as? Int ?? 1440)
             }
-
-        case "click_window":
-            if StatusBarController.shared.isPaused {
-                return .text("Action blocked: GhostMac is paused by the user in the menu bar.", isError: true)
-            }
-            let wid = args["window_id"] as? Int
-            let app = args["app"] as? String
-            guard let x = doubleArg(args["x"]), let y = doubleArg(args["y"]) else {
-                return .text("Missing numeric x/y coordinates.", isError: true)
-            }
-            let relative = args["relative"] as? Bool ?? true
-            let button = args["button"] as? String ?? "left"
-            let clickCount = args["click_count"] as? Int ?? 1
-            let focus = args["focus"] as? Bool ?? false
-            let delivery = args["delivery"] as? String ?? "auto"
-
-            guard let win = WindowCapture.resolveWindow(windowId: wid, app: app) else {
-                return .text("Target window not found.", isError: true)
-            }
-
-            StatusBarController.shared.beginActivity(app: win.appName, action: "click_window")
-            WindowBadgeController.shared.showBadge(for: win)
-            defer { StatusBarController.shared.endActivity() }
-
-            switch GhostInput.clickWindow(window: win, x: x, y: y, relative: relative, button: button, clickCount: clickCount, focus: focus, delivery: delivery) {
-            case .success(let res): return .json(res)
-            case .failure(let err): return .text(err.localizedDescription, isError: true)
-            }
-
-        case "scroll_window":
-            if StatusBarController.shared.isPaused {
-                return .text("Action blocked: GhostMac is paused by the user in the menu bar.", isError: true)
-            }
-            let wid = args["window_id"] as? Int
-            let app = args["app"] as? String
-            guard let dy = intArg(args["delta_y"]) else {
-                return .text("Missing integer delta_y.", isError: true)
-            }
-            let dx = intArg(args["delta_x"]) ?? 0
-            let x = doubleArg(args["x"])
-            let y = doubleArg(args["y"])
-            let relative = args["relative"] as? Bool ?? true
-
-            guard let win = WindowCapture.resolveWindow(windowId: wid, app: app) else {
-                return .text("Target window not found.", isError: true)
-            }
-
-            StatusBarController.shared.beginActivity(app: win.appName, action: "scroll_window")
-            WindowBadgeController.shared.showBadge(for: win)
-            defer { StatusBarController.shared.endActivity() }
-
-            switch GhostInput.scrollWindow(window: win, x: x, y: y, relative: relative, deltaY: Int32(dy), deltaX: Int32(dx)) {
-            case .success(let res): return .json(res)
-            case .failure(let err): return .text(err.localizedDescription, isError: true)
-            }
-
-        case "type_text":
-            if StatusBarController.shared.isPaused {
-                return .text("Action blocked: GhostMac is paused by the user in the menu bar.", isError: true)
-            }
-            guard let text = args["text"] as? String else {
-                return .text("Missing text.", isError: true)
-            }
-            guard let target = WindowCapture.resolvePid(pid: intArg(args["pid"]), app: args["app"] as? String) else {
-                return .text("Target application not found.", isError: true)
-            }
-
-            StatusBarController.shared.beginActivity(app: target.appName, action: "type_text")
-            WindowBadgeController.shared.showBadge(forApp: target.appName)
-            defer { StatusBarController.shared.endActivity() }
-
-            switch GhostInput.typeText(pid: target.pid, appName: target.appName, text: text) {
-            case .success(let res): return .json(res)
-            case .failure(let err): return .text(err.localizedDescription, isError: true)
-            }
-
-        case "press_key":
-            if StatusBarController.shared.isPaused {
-                return .text("Action blocked: GhostMac is paused by the user in the menu bar.", isError: true)
-            }
-            guard let key = args["key"] as? String else {
-                return .text("Missing key.", isError: true)
-            }
-            guard let target = WindowCapture.resolvePid(pid: intArg(args["pid"]), app: args["app"] as? String) else {
-                return .text("Target application not found.", isError: true)
-            }
-
-            StatusBarController.shared.beginActivity(app: target.appName, action: "press_key")
-            WindowBadgeController.shared.showBadge(forApp: target.appName)
-            defer { StatusBarController.shared.endActivity() }
-
-            switch GhostInput.pressKey(pid: target.pid, appName: target.appName, combo: key) {
-            case .success(let res): return .json(res)
-            case .failure(let err): return .text(err.localizedDescription, isError: true)
-            }
-
-        case "get_ui_elements":
-            guard let target = WindowCapture.resolvePid(pid: intArg(args["pid"]), app: args["app"] as? String) else {
-                return .text("Target application not found.", isError: true)
-            }
-            let role = args["role"] as? String
-            let title = args["title"] as? String
-            let defaultDepth = GhostInput.isElectronOrChromiumApp(pid: target.pid) ? 16 : 6
-            let maxDepth = min(24, max(1, intArg(args["max_depth"]) ?? defaultDepth))
-            let maxElements = min(200, max(1, intArg(args["max_elements"]) ?? 80))
-
-            StatusBarController.shared.beginActivity(app: target.appName, action: "get_ui_elements")
-            defer { StatusBarController.shared.endActivity() }
-
-            let elements = GhostInput.getUIElements(pid: target.pid, roleFilter: role, titleFilter: title, maxDepth: maxDepth, maxElements: maxElements)
-            return .json([
-                "app": target.appName,
-                "pid": Int(target.pid),
-                "count": elements.count,
-                "elements": elements
-            ])
-
-        case "ax_press":
-            if StatusBarController.shared.isPaused {
-                return .text("Action blocked: GhostMac is paused by the user in the menu bar.", isError: true)
-            }
-            guard let title = args["title"] as? String else {
-                return .text("Missing title.", isError: true)
-            }
-            guard let target = WindowCapture.resolvePid(pid: intArg(args["pid"]), app: args["app"] as? String) else {
-                return .text("Target application not found.", isError: true)
-            }
-
-            StatusBarController.shared.beginActivity(app: target.appName, action: "ax_press")
-            WindowBadgeController.shared.showBadge(forApp: target.appName)
-            defer { StatusBarController.shared.endActivity() }
-
-            switch GhostInput.axPress(pid: target.pid, appName: target.appName, title: title, roleFilter: args["role"] as? String) {
-            case .success(let res): return .json(res)
-            case .failure(let err): return .text(err.localizedDescription, isError: true)
-            }
-
-        case "click_menu":
-            if StatusBarController.shared.isPaused {
-                return .text("Action blocked: GhostMac is paused by the user in the menu bar.", isError: true)
-            }
-            guard let path = args["path"] as? String else {
-                return .text("Missing path.", isError: true)
-            }
-            guard let target = WindowCapture.resolvePid(pid: intArg(args["pid"]), app: args["app"] as? String) else {
-                return .text("Target application not found.", isError: true)
-            }
-
-            StatusBarController.shared.beginActivity(app: target.appName, action: "click_menu")
-            WindowBadgeController.shared.showBadge(forApp: target.appName)
-            defer { StatusBarController.shared.endActivity() }
-
-            switch GhostInput.clickMenu(pid: target.pid, appName: target.appName, path: path) {
-            case .success(let res): return .json(res)
-            case .failure(let err): return .text(err.localizedDescription, isError: true)
-            }
-
-        case "ax_set_value":
-            if StatusBarController.shared.isPaused {
-                return .text("Action blocked: GhostMac is paused by the user in the menu bar.", isError: true)
-            }
-            guard let value = args["value"] as? String else {
-                return .text("Missing value.", isError: true)
-            }
-            guard let target = WindowCapture.resolvePid(pid: intArg(args["pid"]), app: args["app"] as? String) else {
-                return .text("Target application not found.", isError: true)
-            }
-
-            StatusBarController.shared.beginActivity(app: target.appName, action: "ax_set_value")
-            WindowBadgeController.shared.showBadge(forApp: target.appName)
-            defer { StatusBarController.shared.endActivity() }
-
-            switch GhostInput.axSetValue(pid: target.pid, appName: target.appName, title: args["title"] as? String, roleFilter: args["role"] as? String, value: value) {
-            case .success(let res): return .json(res)
-            case .failure(let err): return .text(err.localizedDescription, isError: true)
-            }
-
-        case "virtual_display_create":
-            let w = intArg(args["width"]) ?? 1440
-            let h = intArg(args["height"]) ?? 900
-            let hidpi = args["hidpi"] as? Bool ?? false
-            switch VirtualDisplayManager.shared.create(width: w, height: h, hiDPI: hidpi) {
-            case .success(let info): return .json(info)
-            case .failure(let err): return .text(err.localizedDescription, isError: true)
-            }
-
-        case "virtual_display_destroy":
-            return .json(VirtualDisplayManager.shared.destroy())
-
-        case "move_window":
-            if StatusBarController.shared.isPaused {
-                return .text("Action blocked: GhostMac is paused by the user in the menu bar.", isError: true)
-            }
-            guard let win = WindowCapture.resolveWindow(windowId: intArg(args["window_id"]), app: args["app"] as? String) else {
-                return .text("Target window not found.", isError: true)
-            }
-            let targetPt: CGPoint
-            if args["to_virtual_display"] as? Bool == true {
-                let info = VirtualDisplayManager.shared.info
-                guard info["active"] as? Bool == true,
-                      let bx = info["bounds_x"] as? Int,
-                      let by = info["bounds_y"] as? Int else {
-                    return .text("Virtual display is not active. Call virtual_display_create first.", isError: true)
+            if name == "scroll_window" {
+                guard let dy = args["delta_y"] as? Int32, let dx = (args["delta_x"] ?? NSNumber(value: 0)) as? Int32 else {
+                    return .failure("Expected 32-bit scroll deltas.")
                 }
-                targetPt = CGPoint(x: bx + 40, y: by + 40)
-            } else if let x = doubleArg(args["x"]), let y = doubleArg(args["y"]) {
-                targetPt = CGPoint(x: x, y: y)
-            } else {
-                return .text("Specify either x/y or to_virtual_display=true.", isError: true)
+                return .from(GhostInput.scrollWindow(window: win, x: x, y: y, relative: relative, deltaY: dy, deltaX: dx))
             }
-
-            StatusBarController.shared.beginActivity(app: win.appName, action: "move_window")
+            if name == "move_window" {
+                let point: CGPoint
+                if args["to_virtual_display"] as? Bool == true {
+                    let info = VirtualDisplayManager.shared.info
+                    guard info["active"] as? Bool == true, let bx = info["bounds_x"] as? Int, let by = info["bounds_y"] as? Int else {
+                        return .failure("Virtual display is not active. Call virtual_display_create first.")
+                    }
+                    point = CGPoint(x: bx + 40, y: by + 40)
+                } else if let x, let y {
+                    point = CGPoint(x: x, y: y)
+                } else { return .failure("Provide x/y or to_virtual_display=true.") }
+                return .from(GhostInput.moveWindow(win, to: point))
+            }
+            guard let x, let y else { return .failure("Missing click point.") }
+            return .from(GhostInput.clickWindow(window: win, x: x, y: y, relative: relative,
+                                                button: args["button"] as? String ?? "left", clickCount: args["click_count"] as? Int ?? 1,
+                                                focus: args["focus"] as? Bool ?? false, delivery: args["delivery"] as? String ?? "auto"))
+        case "type_text", "press_key", "get_ui_elements", "ax_press", "ax_set_value", "click_menu":
+            guard let target = WindowCapture.resolvePid(pid: args["pid"] as? Int, app: targetApp) else {
+                return .failure("No unique running application matches all supplied fields. Use list_windows and specify pid.")
+            }
+            let (pid, appName) = target
+            StatusBarController.shared.beginActivity(app: appName, action: name)
             defer { StatusBarController.shared.endActivity() }
-
-            let ok = SkyLightBridge.shared.moveWindow(windowId: win.windowId, to: targetPt)
-            return .json([
-                "ok": ok,
-                "window_id": Int(win.windowId),
-                "app": win.appName,
-                "x": Int(targetPt.x),
-                "y": Int(targetPt.y)
-            ])
-
-        case "chrome_list_tabs":
-            StatusBarController.shared.beginActivity(app: "Chrome", action: "chrome_list_tabs")
+            if name == "type_text" || name == "press_key" {
+                let windows = WindowCapture.listWindows().filter { $0.pid == pid && (wid == nil || Int($0.windowId) == wid) }
+                guard windows.count == 1, let window = windows.first else {
+                    return .failure("Specify a unique window_id belonging to the target process.")
+                }
+                WindowBadgeController.shared.showBadge(for: window)
+                if let text = args["text"] as? String {
+                    return .from(GhostInput.typeText(pid: pid, appName: appName, text: text, windowId: window.windowId))
+                }
+                guard let key = args["key"] as? String else { return .failure("Missing key.") }
+                return .from(GhostInput.pressKey(pid: pid, appName: appName, combo: key, windowId: window.windowId))
+            }
+            guard AXIsProcessTrusted() else { return .failure("Accessibility permission required.") }
+            if name == "get_ui_elements" {
+                let depth = args["max_depth"] as? Int ?? (GhostInput.isElectronOrChromiumApp(pid: pid) ? 16 : 6)
+                let elements = GhostInput.getUIElements(pid: pid, roleFilter: role, titleFilter: title, maxDepth: depth,
+                                                        maxElements: args["max_elements"] as? Int ?? 80)
+                return .json(["app": appName, "pid": Int(pid), "count": elements.count, "elements": elements])
+            }
+            WindowBadgeController.shared.showBadge(forApp: appName)
+            if let path = args["path"] as? String { return .from(GhostInput.clickMenu(pid: pid, appName: appName, path: path)) }
+            if let value = args["value"] as? String {
+                return .from(GhostInput.axSetValue(pid: pid, appName: appName, title: title, roleFilter: role, value: value))
+            }
+            guard let title else { return .failure("Missing element title.") }
+            return .from(GhostInput.axPress(pid: pid, appName: appName, title: title, roleFilter: role))
+        case "virtual_display_create":
+            return .from(VirtualDisplayManager.shared.create(width: args["width"] as? Int ?? 1440,
+                                                            height: args["height"] as? Int ?? 900, hiDPI: args["hidpi"] as? Bool ?? false))
+        case "virtual_display_destroy":
+            let result = VirtualDisplayManager.shared.destroy()
+            return .json(result, isError: result["error"] != nil)
+        case "chrome_list_tabs", "chrome_read_page", "chrome_open_tab", "chrome_close_tab", "chrome_click", "chrome_fill", "chrome_eval":
+            StatusBarController.shared.beginActivity(app: "Chrome", action: name)
             defer { StatusBarController.shared.endActivity() }
-            switch ChromeBridge.shared.call(action: "list_tabs") {
-            case .success(let res): return .json(res)
-            case .failure(let err): return .text(err.localizedDescription, isError: true)
-            }
-
-        case "chrome_open_tab":
-            if StatusBarController.shared.isPaused {
-                return .text("Action blocked: GhostMac is paused by the user in the menu bar.", isError: true)
-            }
-            guard let url = args["url"] as? String else { return .text("Missing url.", isError: true) }
-            let active = args["active"] as? Bool ?? false
-            let grouped = args["grouped"] as? Bool ?? true
-            var params: [String: Any] = ["url": url, "active": active, "grouped": grouped]
-            if let groupName = args["group_name"] as? String { params["group_name"] = groupName }
-            StatusBarController.shared.beginActivity(app: "Chrome", action: "chrome_open_tab")
-            WindowBadgeController.shared.showBadge(forApp: "Google Chrome")
-            defer { StatusBarController.shared.endActivity() }
-            switch ChromeBridge.shared.call(action: "open_tab", params: params) {
-            case .success(let res): return .json(res)
-            case .failure(let err): return .text(err.localizedDescription, isError: true)
-            }
-
-        case "chrome_close_tab":
-            if StatusBarController.shared.isPaused {
-                return .text("Action blocked: GhostMac is paused by the user in the menu bar.", isError: true)
-            }
-            guard let tabId = intArg(args["tab_id"]) else { return .text("Missing tab_id.", isError: true) }
-            StatusBarController.shared.beginActivity(app: "Chrome", action: "chrome_close_tab")
-            defer { StatusBarController.shared.endActivity() }
-            switch ChromeBridge.shared.call(action: "close_tab", params: ["tab_id": tabId]) {
-            case .success(let res): return .json(res)
-            case .failure(let err): return .text(err.localizedDescription, isError: true)
-            }
-
-        case "chrome_read_page":
-            var params: [String: Any] = ["max_chars": intArg(args["max_chars"]) ?? 4000]
-            if let tid = intArg(args["tab_id"]) { params["tab_id"] = tid }
-            StatusBarController.shared.beginActivity(app: "Chrome", action: "chrome_read_page")
-            WindowBadgeController.shared.showBadge(forApp: "Google Chrome")
-            defer { StatusBarController.shared.endActivity() }
-            switch ChromeBridge.shared.call(action: "read_page", params: params) {
-            case .success(let res): return .json(res)
-            case .failure(let err): return .text(err.localizedDescription, isError: true)
-            }
-
-        case "chrome_click":
-            if StatusBarController.shared.isPaused {
-                return .text("Action blocked: GhostMac is paused by the user in the menu bar.", isError: true)
-            }
-            var params: [String: Any] = [:]
-            if let tid = intArg(args["tab_id"]) { params["tab_id"] = tid }
-            if let sel = args["selector"] as? String { params["selector"] = sel }
-            if let txt = args["text"] as? String { params["text"] = txt }
-            StatusBarController.shared.beginActivity(app: "Chrome", action: "chrome_click")
-            WindowBadgeController.shared.showBadge(forApp: "Google Chrome")
-            defer { StatusBarController.shared.endActivity() }
-            switch ChromeBridge.shared.call(action: "click", params: params) {
-            case .success(let res): return .json(res)
-            case .failure(let err): return .text(err.localizedDescription, isError: true)
-            }
-
-        case "chrome_fill":
-            if StatusBarController.shared.isPaused {
-                return .text("Action blocked: GhostMac is paused by the user in the menu bar.", isError: true)
-            }
-            guard let sel = args["selector"] as? String, let val = args["value"] as? String else {
-                return .text("Missing selector or value.", isError: true)
-            }
-            var params: [String: Any] = ["selector": sel, "value": val]
-            if let tid = intArg(args["tab_id"]) { params["tab_id"] = tid }
-            StatusBarController.shared.beginActivity(app: "Chrome", action: "chrome_fill")
-            WindowBadgeController.shared.showBadge(forApp: "Google Chrome")
-            defer { StatusBarController.shared.endActivity() }
-            switch ChromeBridge.shared.call(action: "fill", params: params) {
-            case .success(let res): return .json(res)
-            case .failure(let err): return .text(err.localizedDescription, isError: true)
-            }
-
-        case "chrome_eval":
-            if StatusBarController.shared.isPaused {
-                return .text("Action blocked: GhostMac is paused by the user in the menu bar.", isError: true)
-            }
-            guard let expr = args["expression"] as? String else { return .text("Missing expression.", isError: true) }
-            var params: [String: Any] = ["expression": expr]
-            if let tid = intArg(args["tab_id"]) { params["tab_id"] = tid }
-            StatusBarController.shared.beginActivity(app: "Chrome", action: "chrome_eval")
-            WindowBadgeController.shared.showBadge(forApp: "Google Chrome")
-            defer { StatusBarController.shared.endActivity() }
-            switch ChromeBridge.shared.call(action: "eval", params: params) {
-            case .success(let res): return .json(res)
-            case .failure(let err): return .text(err.localizedDescription, isError: true)
-            }
-
+            if name != "chrome_list_tabs" { WindowBadgeController.shared.showBadge(forApp: "Google Chrome") }
+            return .from(ChromeBridge.call(action: String(name.dropFirst("chrome_".count)), params: args))
         default:
-            return .text("Unknown tool: \(name)", isError: true)
+            return .failure("Unknown tool: \(name)")
         }
-    }
-
-    private func doubleArg(_ val: Any?) -> Double? {
-        if let d = val as? Double { return d }
-        if let i = val as? Int { return Double(i) }
-        if let n = val as? NSNumber { return n.doubleValue }
-        return nil
-    }
-
-    private func intArg(_ val: Any?) -> Int? {
-        if let i = val as? Int { return i }
-        if let d = val as? Double { return Int(d) }
-        if let n = val as? NSNumber { return n.intValue }
-        return nil
     }
 }
 
+// 原生宿主走长度前缀的二进制管道；MCP 走逐行 JSON。不要让两个入口共用 stdout 或菜单栏。
+signal(SIGPIPE, SIG_IGN)
+let arguments = Array(CommandLine.arguments.dropFirst())
+if let option = arguments.first {
+    do {
+        switch option {
+        case "--install-chrome-host", "--uninstall-chrome-host":
+            try ChromeBridge.install(remove: option == "--uninstall-chrome-host")
+        case ChromeBridge.origin:
+            guard ChromeBridge.trustedChrome() else { throw ChromeBridge.BridgeError("Expected a Google Chrome native messaging connection.") }
+            try ChromeBridge.serve(path: ChromeBridge.socketPath())
+        default:
+            throw ChromeBridge.BridgeError("Usage: ghost-mac-mcp [--install-chrome-host | --uninstall-chrome-host]")
+        }
+        exit(EXIT_SUCCESS)
+    } catch {
+        FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+        exit(EXIT_FAILURE)
+    }
+}
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let delegate = AppDelegate()

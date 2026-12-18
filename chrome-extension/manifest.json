@@ -1,17 +1,19 @@
 {
   "manifest_version": 3,
   "name": "GhostMac Bridge",
-  "version": "0.1.0",
-  "description": "Connects Chrome to the local ghost-mac-mcp server for background tab inspection and interaction without remote debugging prompts.",
+  "version": "0.3.0",
+  "description": "Connect Chrome to GhostMac on this Mac to read and control web tabs.",
   "permissions": [
     "tabs",
     "tabGroups",
     "scripting",
     "alarms",
-    "storage"
+    "storage",
+    "nativeMessaging"
   ],
   "host_permissions": [
-    "<all_urls>"
+    "http://*/*",
+    "https://*/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -29,5 +31,7 @@
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
-  }
+  },
+  "minimum_chrome_version": "120",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsQJnJTBpAxvwPNFGzCJ4HVh5vxixUF0IF6U99o47utIp8Un8pZXur9hPP3FZ3RgeAU7a47oGXKkZFNAgJvXSuj3fQ/3Ou91kvmasFjG/V/E42jtr1w+BbdvU8KxAX+E39UOwbvkfXwvqi07OLU/ReWlmAxqvDOocs1kOBVSKJghd/6+8QUKnypCi9sm4c3dRFNNVF123naIPRb0QYdxtcJ3hZvm0Wczi91fvLu+Dqytbe0eoDpg+tsASk3yHXplrfkn3bNld8i03WxvQwkUvD0P2/Uv7WzhkRk+qGRuLvUn/AhXxeWP+AYfpcFkevbs4D6ek7Ti68mgdK6Mdes85oQIDAQAB"
 }
