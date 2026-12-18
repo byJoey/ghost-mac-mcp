@@ -90,6 +90,61 @@ async function resolveTabId(tabId) {
   throw new Error("No open Chrome tab found");
 }
 
+async function assignToAIGroup(tabId, groupTitle = "AI") {
+  if (!chrome.tabGroups || typeof tabId !== "number") return null;
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    if (!tab) return null;
+    // Respect existing user-created groups unless it's already the AI group
+    if (typeof tab.groupId === "number" && tab.groupId !== -1) {
+      return tab.groupId;
+    }
+    const existing = await chrome.tabGroups.query({ windowId: tab.windowId, title: groupTitle });
+    let groupId;
+    if (existing.length > 0) {
+      groupId = await chrome.tabs.group({ tabIds: [tabId], groupId: existing[0].id });
+    } else {
+      groupId = await chrome.tabs.group({ tabIds: [tabId] });
+      await chrome.tabGroups.update(groupId, { title: groupTitle, color: "blue", collapsed: false });
+    }
+    return groupId;
+  } catch {
+    return null;
+  }
+}
+
+async function countAITabs() {
+  if (!chrome.tabGroups) return 0;
+  try {
+    const groups = await chrome.tabGroups.query({ title: "AI" });
+    if (groups.length === 0) return 0;
+    let total = 0;
+    for (const g of groups) {
+      const tabs = await chrome.tabs.query({ groupId: g.id });
+      total += tabs.length;
+    }
+    return total;
+  } catch {
+    return 0;
+  }
+}
+
+async function closeAllAITabs() {
+  if (!chrome.tabGroups) return 0;
+  const groups = await chrome.tabGroups.query({ title: "AI" });
+  const ids = [];
+  for (const g of groups) {
+    const tabs = await chrome.tabs.query({ groupId: g.id });
+    for (const t of tabs) {
+      if (typeof t.id === "number") ids.push(t.id);
+    }
+  }
+  if (ids.length > 0) {
+    await chrome.tabs.remove(ids);
+  }
+  return ids.length;
+}
+
 async function handleCommand(action, params) {
   const mutating = new Set(["open_tab", "close_tab", "click", "fill", "eval"]);
   if (paused && mutating.has(action)) {
@@ -101,6 +156,13 @@ async function handleCommand(action, params) {
   switch (action) {
     case "list_tabs": {
       const tabs = await chrome.tabs.query({});
+      const groupTitleMap = new Map();
+      if (chrome.tabGroups) {
+        const groups = await chrome.tabGroups.query({});
+        for (const g of groups) {
+          groupTitleMap.set(g.id, g.title || "");
+        }
+      }
       return {
         count: tabs.length,
         tabs: tabs.map((t) => ({
@@ -108,7 +170,8 @@ async function handleCommand(action, params) {
           window_id: t.windowId,
           title: t.title || "",
           url: t.url || "",
-          active: Boolean(t.active)
+          active: Boolean(t.active),
+          group: (typeof t.groupId === "number" && t.groupId !== -1) ? (groupTitleMap.get(t.groupId) || "") : ""
         }))
       };
     }
@@ -118,7 +181,19 @@ async function handleCommand(action, params) {
         url: params.url,
         active: Boolean(params.active)
       });
-      return { tab_id: tab.id, window_id: tab.windowId, url: params.url, active: Boolean(params.active) };
+      const shouldGroup = params.grouped !== false;
+      const groupTitle = typeof params.group_name === "string" && params.group_name.trim() ? params.group_name.trim() : "AI";
+      let groupId = null;
+      if (shouldGroup && typeof tab.id === "number") {
+        groupId = await assignToAIGroup(tab.id, groupTitle);
+      }
+      return {
+        tab_id: tab.id,
+        window_id: tab.windowId,
+        url: params.url,
+        active: Boolean(params.active),
+        group: groupId !== null ? groupTitle : ""
+      };
     }
 
     case "close_tab": {
@@ -159,6 +234,7 @@ async function handleCommand(action, params) {
 
     case "click": {
       const tabId = await resolveTabId(params.tab_id);
+      await assignToAIGroup(tabId);
       const [{ result }] = await chrome.scripting.executeScript({
         target: { tabId },
         args: [params.selector || "", params.text || ""],
@@ -193,6 +269,7 @@ async function handleCommand(action, params) {
 
     case "fill": {
       const tabId = await resolveTabId(params.tab_id);
+      await assignToAIGroup(tabId);
       const [{ result }] = await chrome.scripting.executeScript({
         target: { tabId },
         args: [params.selector, params.value],
@@ -217,6 +294,7 @@ async function handleCommand(action, params) {
 
     case "eval": {
       const tabId = await resolveTabId(params.tab_id);
+      await assignToAIGroup(tabId);
       const [{ result }] = await chrome.scripting.executeScript({
         target: { tabId },
         world: "MAIN",
@@ -261,15 +339,30 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 
 chrome.runtime.onMessage.addListener((req, _sender, sendResponse) => {
   if (req.type === "get_state") {
-    sendResponse({ connected, paused, lastAction, wsUrl: WS_URL });
+    countAITabs().then((aiTabs) => {
+      sendResponse({ connected, paused, lastAction, wsUrl: WS_URL, aiTabs });
+    });
+    return true;
   } else if (req.type === "toggle_pause") {
     paused = !paused;
     chrome.storage.local.set({ paused });
     refreshBadge(false);
-    sendResponse({ connected, paused, lastAction, wsUrl: WS_URL });
+    countAITabs().then((aiTabs) => {
+      sendResponse({ connected, paused, lastAction, wsUrl: WS_URL, aiTabs });
+    });
+    return true;
+  } else if (req.type === "close_ai_tabs") {
+    closeAllAITabs().then(() => countAITabs()).then((aiTabs) => {
+      sendResponse({ connected, paused, lastAction, wsUrl: WS_URL, aiTabs });
+    });
+    return true;
   } else if (req.type === "reconnect") {
     connect();
-    setTimeout(() => sendResponse({ connected, paused, lastAction, wsUrl: WS_URL }), 250);
+    setTimeout(() => {
+      countAITabs().then((aiTabs) => {
+        sendResponse({ connected, paused, lastAction, wsUrl: WS_URL, aiTabs });
+      });
+    }, 250);
     return true;
   }
 });

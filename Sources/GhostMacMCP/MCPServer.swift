@@ -326,12 +326,14 @@ final class MCPServer {
             ],
             [
                 "name": "chrome_open_tab",
-                "description": "Open a URL in Google Chrome through the GhostMac Chrome extension (background by default).",
+                "description": "Open a URL in Google Chrome through the GhostMac Chrome extension (background and grouped into the blue 'AI' tab group by default).",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
                         "url": ["type": "string", "description": "URL to open."],
-                        "active": ["type": "boolean", "description": "Whether to switch focus to the new tab (default false)."]
+                        "active": ["type": "boolean", "description": "Whether to switch focus to the new tab (default false)."],
+                        "grouped": ["type": "boolean", "description": "Whether to put the tab into a dedicated Chrome tab group (default true)."],
+                        "group_name": ["type": "string", "description": "Custom tab group label (default 'AI')."]
                     ],
                     "required": ["url"]
                 ]

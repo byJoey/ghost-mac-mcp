@@ -300,10 +300,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             guard let url = args["url"] as? String else { return .text("Missing url.", isError: true) }
             let active = args["active"] as? Bool ?? false
+            let grouped = args["grouped"] as? Bool ?? true
+            var params: [String: Any] = ["url": url, "active": active, "grouped": grouped]
+            if let groupName = args["group_name"] as? String { params["group_name"] = groupName }
             StatusBarController.shared.beginActivity(app: "Chrome", action: "chrome_open_tab")
             WindowBadgeController.shared.showBadge(forApp: "Google Chrome")
             defer { StatusBarController.shared.endActivity() }
-            switch ChromeBridge.shared.call(action: "open_tab", params: ["url": url, "active": active]) {
+            switch ChromeBridge.shared.call(action: "open_tab", params: params) {
             case .success(let res): return .json(res)
             case .failure(let err): return .text(err.localizedDescription, isError: true)
             }

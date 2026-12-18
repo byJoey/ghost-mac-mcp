@@ -57,7 +57,7 @@ To control tabs in your main Chrome profile without remote debugging prompts or 
 2. Enable Developer mode in the top-right corner.
 3. Click Load unpacked and select the `chrome-extension/` folder from this repository.
 
-The extension connects automatically to `ws://127.0.0.1:18765` whenever `ghost-mac-mcp` is running. Its popup shows connection status and includes a Pause toggle.
+The extension connects automatically to `ws://127.0.0.1:18765` whenever `ghost-mac-mcp` is running. Tabs opened or mutated by the agent are automatically placed into a blue Chrome tab group named `AI` unless they already belong to another user group. The popup shows connection status, includes a Pause toggle, and provides a button to close all tabs in the `AI` group.
 
 ## Tools
 
@@ -98,16 +98,17 @@ Tested on Apple Silicon with macOS 26.7.3 and Swift 6.3.1:
 - Verified `check_permissions`, `list_windows`, `screenshot_window`, `click_window`, `scroll_window`, `ax_press`, `click_menu`, and `get_ui_elements` on Calculator, Mail, and Antigravity.
 - Verified `ax_set_value` and `type_text` with synthetic focus against an off-screen TextEdit window and read the text back.
 - Verified `virtual_display_create`, `move_window`, and `virtual_display_destroy`.
-- Verified the loopback WebSocket bridge on `127.0.0.1:18765` and `chrome_list_tabs` roundtrip against a local test client.
+- Verified the Chrome extension inside Google Chrome: `chrome_list_tabs`, `chrome_open_tab`, `chrome_read_page`, `chrome_click`, `chrome_fill`, and `chrome_close_tab` on GitHub without remote debugging prompts or foreground focus switches.
 
 Not tested yet:
 
-- Loading `chrome-extension/` inside live Chrome tabs across complex web apps
 - `press_key` across different target apps
 - Intel Macs, macOS 14, and macOS 15
 - Focus suppression across Chromium and Electron apps
 
 Known limits:
+
+- `chrome_eval` is blocked by sites with strict Content Security Policy rules that disallow `unsafe-eval`, such as GitHub. Use `chrome_read_page`, `chrome_click`, and `chrome_fill` on those sites.
 
 - Minimized windows and windows tucked into the Stage Manager sidebar stop compositing frames, so `ScreenCaptureKit` returns blank frames or times out. Accessibility reads and actions still work on those windows.
 - Unfocused SwiftUI Calculator dropped `CGEventPostToPid` keyboard events during testing, while off-screen TextEdit accepted them with synthetic focus. Use `ax_set_value` for text fields where supported.

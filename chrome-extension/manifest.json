@@ -5,6 +5,7 @@
   "description": "Connects Chrome to the local ghost-mac-mcp server for background tab inspection and interaction without remote debugging prompts.",
   "permissions": [
     "tabs",
+    "tabGroups",
     "scripting",
     "alarms",
     "storage"
