@@ -15,7 +15,22 @@ function event() {
   };
 }
 
-function fixture(loadSettings = async () => ({})) {
+function i18n(locale) {
+  const strings = JSON.parse(source(`_locales/${locale}/messages.json`));
+  return {
+    getUILanguage: () => locale.replace('_', '-'),
+    getMessage(key, value) {
+      const item = strings[key];
+      assert.ok(item, `Missing ${locale}: ${key}`);
+      if (!item.placeholders) return item.message;
+      assert.equal(item.placeholders.field.content, '$1');
+      assert.equal(typeof value, 'string');
+      return item.message.replace('$FIELD$', value);
+    }
+  };
+}
+
+function fixture(loadSettings = async () => ({}), locale = 'en') {
   const ports = [], alarms = [], timers = new Map(), records = {}, scripts = [];
   const tabs = [
     { id: 1, groupId: 9, windowId: 4, active: false, url },
@@ -25,6 +40,7 @@ function fixture(loadSettings = async () => ({})) {
   let nextTab = 3, nextGroup = 10, seq = 0;
   const get = id => tabs.find(tab => tab.id === id);
   const chrome = {
+    i18n: i18n(locale),
     action: { setBadgeText() {}, setBadgeBackgroundColor() {} },
     alarms: {
       create: (name, when) => alarms.push({ name, ...when }),
@@ -326,4 +342,72 @@ test('eval 运行抛错只执行一次，保留表达式与函数体语法，过
   assert.match((await run('"x".repeat(930000)')).error, /too large/);
   assert.ok(scripts.every(script => script.world === 'MAIN'));
   assert.equal(get(2).groupId, -1);
+});
+
+test('扩展名称、描述、工具栏标题及三份文案键完全一致', () => {
+  const manifest = JSON.parse(source('manifest.json'));
+  assert.equal(manifest.default_locale, 'en');
+  assert.equal(manifest.action.default_title, manifest.name);
+  const keys = Object.keys(JSON.parse(source('_locales/en/messages.json'))).sort();
+  for (const locale of ['en', 'zh_CN', 'zh_TW']) {
+    const strings = JSON.parse(source(`_locales/${locale}/messages.json`));
+    assert.deepEqual(Object.keys(strings).sort(), keys);
+    for (const field of [manifest.name, manifest.description, manifest.action.default_title]) {
+      const [, key] = /^__MSG_(\w+)__$/.exec(field);
+      const text = strings[key].message;
+      if (locale === 'en') assert.match(text, /GhostMac/);
+      else assert.match(text, /[\u4e00-\u9fff]/);
+    }
+    for (const action of ['list_tabs', 'open_tab', 'close_tab', 'read_page', 'click', 'fill', 'eval']) {
+      assert.ok(strings[`operation_${action}`].message);
+    }
+    for (const [, key] of source('popup.html').matchAll(/data-i18n="(\w+)"/g)) assert.ok(strings[key]);
+    for (const [, key] of source('page.js').matchAll(/error: '(\w+)'/g)) assert.ok(strings[key]);
+  }
+});
+
+for (const [locale, connected, read, paused, resume] of [
+  ['en', 'Connected', 'Read page', 'Paused', 'Resume'],
+  ['zh_CN', '已连接', '读取页面', '已暂停', '恢复操控'],
+  ['zh_TW', '已連線', '讀取網頁', '已暫停', '恢復操控']
+]) {
+  test(`${locale} 弹窗状态、动作和恢复按钮跟随 Chrome 语言`, async () => {
+    const { chrome, ready, call, popup } = fixture(undefined, locale);
+    await ready();
+    await call('read_page');
+    const nodes = {};
+    const document = {
+      documentElement: {},
+      getElementById(id) { return nodes[id] ??= { addEventListener(_, fn) { this.click = fn; } }; },
+      querySelectorAll() { return []; }
+    };
+    chrome.runtime.sendMessage = request => popup(request.type, request);
+    vm.runInNewContext(source('popup.js'), { document, chrome, clearTimeout, setTimeout });
+    await tick();
+    assert.equal(document.documentElement.lang, locale.replace('_', '-'));
+    assert.equal(nodes.status.textContent, connected);
+    assert.equal(nodes.last.textContent, read);
+    assert.equal((await popup()).lastAction, 'read_page');
+    nodes.pauseBtn.click();
+    await tick();
+    assert.equal(nodes.status.textContent, paused);
+    assert.equal(nodes.pauseBtn.textContent, resume);
+    assert.equal(nodes.closeAiBtn.disabled, true);
+  });
+}
+
+test('简繁两种语言都能翻译宿主错误、参数错误和页面错误，不翻译原始异常', async () => {
+  for (const locale of ['zh_CN', 'zh_TW']) {
+    const { chrome, ports, ready, call, popup } = fixture(undefined, locale);
+    await ready();
+    const empty = await call('click', { tab_id: 2, text: '   ' });
+    assert.match(empty.error, /text 不(能|可)/);
+    const missing = await call('click', { tab_id: 2, text: 'Send' });
+    assert.match(missing.error, /找不到/);
+    const failure = await call('eval', { tab_id: 2, expression: 'throw Error("specific failure")' });
+    assert.match(failure.error, /JavaScript .*specific failure/);
+    chrome.runtime.lastError = { message: 'Specified native messaging host not found.' };
+    ports[0].disconnect();
+    assert.match((await popup()).error, /找不到 GhostMac .*--install-chrome-host/);
+  }
 });

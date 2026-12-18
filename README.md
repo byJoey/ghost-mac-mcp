@@ -1,18 +1,24 @@
 # ghost-mac-mcp
 
-GhostMac is a Swift MCP server for macOS. It can capture a background window, send input to it and return a fresh screenshot. The optional Chrome extension works with individual tabs. Neither component needs a remote debugging port.
+简体中文 · [English](README.en.md)
 
-**Upgrading from 0.2.x?** Remove the old GhostMac Bridge extension and restart every MCP client using GhostMac. The old WebSocket bridge is gone. Follow the Chrome setup below to install the native host and load the new extension.
+GhostMac 让 AI 在 Mac 上操作指定窗口。你可以继续用鼠标，让它在后台填写表单、点菜单，做完再截一张图检查结果。要操作 Chrome 标签页，可以加装配套扩展，不用开远程调试端口。
 
-## Install with your AI agent
+**从 0.2.x 升级**：先移除旧的 GhostMac Bridge 扩展。新版已停用 WebSocket，按下面的「连接 Chrome」安装本机服务和新扩展。更新程序后，重启使用 GhostMac 的 MCP 客户端。
+
+## 让 AI 帮你安装
+
+把这段话发给能在本机执行命令的 AI：
 
 ```text
-Clone https://github.com/byJoey/ghost-mac-mcp.git to ~/ghost-mac-mcp, run `swift build -c release`, and register the absolute path to ~/ghost-mac-mcp/.build/release/ghost-mac-mcp as an MCP server named ghost-mac. Keep my other MCP settings. If I ask for Chrome control, run the same binary with --install-chrome-host and show me the path to chrome-extension/ for Load unpacked.
+把 https://github.com/byJoey/ghost-mac-mcp.git 克隆到 ~/ghost-mac-mcp，进入目录执行 swift build -c release。把编译出的 .build/release/ghost-mac-mcp 的绝对路径写进我的 MCP 客户端，服务名用 ghost-mac，保留其他配置。启动后调用 check_permissions，告诉我还缺什么权限。如果我要控制 Chrome，再用同一份程序执行 --install-chrome-host，把 chrome-extension 目录的完整路径发给我。
 ```
 
-## Install manually
+## 手动安装
 
-Use macOS 14 or newer. The release archive includes the Apple Silicon executable and extension. Extract it to a permanent directory. If you prefer to build from source, install Swift 6 with Xcode or Command Line Tools and run:
+需要 macOS 14 或更高版本。Apple 芯片的 Mac 可以直接下载 [最新发行包](https://github.com/byJoey/ghost-mac-mcp/releases/latest) 里的 `ghost-mac-mcp-macos-arm64.tar.gz`。解压到一个固定目录，里面有主程序 `ghost-mac-mcp`、`chrome-extension` 和中英文说明。
+
+自己编译的话，先安装带 Swift 6 的 Xcode 或 Command Line Tools，然后执行：
 
 ```bash
 git clone https://github.com/byJoey/ghost-mac-mcp.git
@@ -20,99 +26,117 @@ cd ghost-mac-mcp
 swift build -c release
 ```
 
-Set `command` to the absolute path of your executable. Use the same build for all MCP clients and the Chrome host.
+把下面的 `ghost-mac` 加到客户端的 `mcpServers` 里。`command` 要填程序的**绝对路径**。用发行包就指向解压出来的程序，用源码编译就指向 `.build/release/ghost-mac-mcp`。
 
 ```json
 {
   "mcpServers": {
     "ghost-mac": {
-      "command": "/path/to/ghost-mac-mcp/.build/release/ghost-mac-mcp"
+      "command": "/Users/你的用户名/ghost-mac-mcp/.build/release/ghost-mac-mcp"
     }
   }
 }
 ```
 
-Restart your MCP client and call `check_permissions`. Grant Accessibility for desktop control and Screen Recording for screenshots in System Settings > Privacy & Security. Depending on how you launch the server, the entry may be your terminal or MCP host. Only enable this server for clients you trust with your desktop.
+重启客户端，调用 `check_permissions`。桌面操作需要「辅助功能」，截图需要「屏幕与系统录音」。打开「系统设置」里的「隐私与安全性」，给启动 GhostMac 的客户端或终端授权。只给你信任的客户端接入桌面控制。
 
-## Work from a screenshot
+菜单栏、工具说明和报错默认跟随 macOS 的首选语言。要单独指定中文，在 `command` 同级加上 `"env": {"GHOSTMAC_LANG": "zh"}`，英文用 `en`。Chrome 扩展跟随浏览器的界面语言，支持简体中文、繁体中文和英文。切换语言不用改工具名和参数名。
 
-1. Call `list_windows` and choose a `window_id`. A name or title that matches several windows is not enough.
-2. Call `screenshot_window` with that ID. It returns a JPEG, a `capture_id` and the scale for `click_window`.
-3. Pass the `capture_id` to `computer_actions` in the same MCP session. Use **pixels in the returned image**, starting at the top left. This example clicks a text field and types into it. Replace the coordinates and ID with values from your screenshot.
+## 放到虚拟副屏上操作
+
+1. 调用 `virtual_display_create`。默认创建 1440 × 900 的虚拟副屏，也可以在菜单栏点「虚拟副屏」。
+2. 用 `list_windows` 找到目标窗口，记下 `window_id` 和原来的 `x`、`y`。
+3. 调用 `move_window`，传入这个 `window_id` 和 `"to_virtual_display": true`。确认返回的坐标，再截图操作。
+4. 用完后，把原来的 `x`、`y` 传给 `move_window` 移回窗口，再在同一个 MCP 会话里调用 `virtual_display_destroy`。
+
+程序坞在底部时，虚拟副屏放在已有屏幕上方，下沿贴住已有屏幕。程序坞在左侧或右侧时，副屏放到相反的一侧。GhostMac 不改程序坞偏好，也不把它锁在某一块实体屏上。显示器布局变化时，macOS 仍可能把程序坞移到另一块实体屏。
+
+副屏上的窗口只接受后台操作，不能用 `focus: true` 或 `delivery: "hid"`。如果没有足够长的空闲边缘，试试更小的副屏。窗口太大时先缩小窗口。开启镜像或已有另一个 GhostMac 副屏时，不会再创建一块。
+
+## 看截图连续操作
+
+先用 `list_windows` 找窗口。多个窗口同名时，直接指定 `window_id`。调用 `screenshot_window` 后会得到一张 JPEG 和一个 `capture_id`。
+
+下面的例子点击输入框，输入「你好」，等 250 毫秒再回图。把 `capture_id` 和坐标换成你刚拿到的值，在同一个会话里调用 `computer_actions`。坐标从截图左上角开始算，直接填截图上的像素，不用自己换算 Retina 倍率。
 
 ```json
 {
-  "capture_id": "replace-with-the-latest-capture-id",
+  "capture_id": "替换成上一次截图返回的 ID",
   "actions": [
     {"type": "click", "x": 200, "y": 224},
-    {"type": "type", "text": "Hello"},
+    {"type": "type", "text": "你好"},
     {"type": "wait", "ms": 250}
   ]
 }
 ```
 
-A successful batch returns the next screenshot and a new ID. Only the latest frame is valid. Its ID expires after 120 seconds and is consumed when execution starts. A new screenshot, another write tool or a pause invalidates it. A batch checks the owner, window ID and bounds before each step. It cannot tell whether page content changed inside an unchanged window. Use separate batches for navigation, confirmation dialogs and actions you cannot undo.
-
-| Action | Parameters |
+| 动作 | 参数 |
 | --- | --- |
-| `click` | `x`, `y`, optional `button` of `left` or `right` |
-| `double_click`, `move` | `x`, `y` |
-| `drag` | `path` with 2 to 64 points, each containing `x` and `y` |
-| `scroll` | `x`, `y`, `scroll_x`, `scroll_y` in pixels. Positive values scroll right and down. |
-| `keypress` | `keys`, for example `["cmd", "a"]` or `["Return"]` |
-| `type` | `text` |
-| `wait` | `ms`, 500 by default, up to 2000 |
-| `screenshot` | Optional final step. The batch always captures a fresh frame on success. |
+| `click` | `x`、`y`。`button` 默认左键 `left`，右键用 `right` |
+| `double_click`、`move` | `x`、`y`，分别是双击和移动 |
+| `drag` | `path` 包含 2 到 64 个坐标点，每个点都要有 `x` 和 `y` |
+| `scroll` | `x`、`y` 是落点。`scroll_x`、`scroll_y` 是滚动像素数，正数向右、向下 |
+| `keypress` | `keys`，例如 `["cmd", "a"]` 或 `["Return"]` |
+| `type` | `text`，要输入的文字 |
+| `wait` | `ms`，默认 500 毫秒，单次最多 2000 毫秒 |
+| `screenshot` | 只能放在最后，也可以省略。成功后自动回图 |
 
-Each batch accepts up to 12 actions, 5 seconds of waits and 2048 UTF-16 code units of text. Invalid steps are rejected before any input. On a runtime error, `completed_actions` counts the steps already dispatched. Some input may have reached the app even if the last step failed. Inspect a new screenshot instead of repeating the batch.
+每批最多 12 步，累计等待不超过 5 秒，输入文本不超过 2048 个 UTF-16 代码单元。程序先检查整批参数，再执行第一步。中途失败时，`completed_actions` 表示已经发出的步骤数。先看窗口实际状态，别把整批原样重发。
 
-## Chrome setup
+只有最近一张截图的 ID 可用，120 秒后过期，开始执行时就会用掉。重新截图、调用其他写入工具或暂停操控都会让旧 ID 失效。每一步都会核对窗口归属、位置和大小，但同一个窗口里的页面可能已经变了。遇到跳转或确认付款等操作，分开执行，先看新画面再继续。
 
-Use Google Chrome 120 or newer. The extension can read and change HTTP and HTTPS pages in the profile where you load it. Use one profile at a time.
+## 连接 Chrome
 
-1. Run `.build/release/ghost-mac-mcp --install-chrome-host` from the source directory, or `./ghost-mac-mcp --install-chrome-host` from the extracted archive. This registers the current executable in Chrome's per-user `NativeMessagingHosts` directory.
-2. Open `chrome://extensions`, enable Developer mode and choose **Load unpacked**. Select `chrome-extension/` from the same build.
-3. Check that the extension popup says **Connected** and `check_permissions` returns `chrome_extension_connected: true`. Reload the extension after replacing the binary. If the path changes, rerun the install command first.
+需要 Google Chrome 120 或更高版本。扩展可以读取和修改安装它的用户配置里的 HTTP 和 HTTPS 页面。一次只能连接一个 Chrome 用户配置。
 
-Chrome starts the native host. The host checks the Chrome parent and extension origin. MCP clients communicate with it over a per-user Unix socket and check the peer's user ID and code signing hash. This protects the browser channel from unrelated processes, but anyone able to run the same local executable as you can use its MCP tools.
+1. 在解压目录运行 `./ghost-mac-mcp --install-chrome-host`。如果是源码编译，在仓库里运行 `.build/release/ghost-mac-mcp --install-chrome-host`。
+2. 打开 `chrome://extensions`，开启右上角的「开发者模式」，点「加载已解压的扩展程序」，选择同一版本的 `chrome-extension` 目录。
+3. 点开「GhostMac 桥接器」。看到「已连接」后，调用 `check_permissions`，核对 `chrome_extension_connected` 是否为 `true`。
 
-`chrome_open_tab` groups new tabs under **AI** by default. Pass `grouped: false` to leave a new tab ungrouped. Editing a pre-existing tab never adds it to the cleanup list. **Close grouped GhostMac tabs** only targets tabs created in this browser session that are still in their original group and not pinned. A group name alone does not establish ownership.
+Chrome 会启动本机服务。服务检查 Chrome 的签名和扩展来源，再通过当前用户的 Unix 套接字与 MCP 客户端通信，双方核对用户 ID 和程序签名哈希。能以你的身份运行同一份程序的本地进程也能调用这些工具。
 
-For page writes and closing tabs, pass an explicit `tab_id` from `chrome_list_tabs`. `chrome_eval` is disabled unless the MCP client starts GhostMac with `GHOSTMAC_ALLOW_EVAL=1`. Sites may block it through Content Security Policy. To uninstall, remove the extension and run the same executable with `--uninstall-chrome-host`.
+如果更新后连不上，先检查各客户端和 Chrome 本机服务是不是用的**同一份可执行文件**。即使版本号一样，分别编译的两份程序也可能无法互认。路径变了就重新执行安装命令，再重新加载扩展。卸载时先移除扩展，再用同一份程序运行 `--uninstall-chrome-host`。
 
-## Tools
+`chrome_open_tab` 默认在后台打开网页，放进名为 `AI` 的标签组。传 `grouped: false` 可以不分组。弹窗里的「关闭这些标签页」只关闭本次浏览器会话中由 GhostMac 新建、仍在原组且没有固定的标签页。你自己开的标签页，即使用 GhostMac 改过内容，也不会因为组名相同被一起关掉。
 
-| Tools | Use |
+点击、填表、执行脚本或关页时，都要明确传入 `chrome_list_tabs` 返回的 `tab_id`。`chrome_eval` 默认关闭，需要时给 MCP 服务设置 `GHOSTMAC_ALLOW_EVAL=1`。网页自身的内容安全策略也可能禁止执行脚本。
+
+## 工具速查
+
+| 工具 | 用途 |
 | --- | --- |
-| `check_permissions`, `list_windows` | Inspect permissions, pause and connection status, window IDs, PIDs and bounds. |
-| `screenshot_window`, `computer_actions` | Capture a single window and act on its pixels. |
-| `click_window`, `scroll_window` | Use logical window points, or screen points with `relative: false`. The standalone scroll tool uses lines, positive up. |
-| `type_text`, `press_key` | Send text or a shortcut to an app or PID. Include `window_id` if the process has multiple windows. |
-| `get_ui_elements`, `ax_press`, `ax_set_value`, `click_menu` | Inspect Accessibility controls, press a unique match, edit a text field or follow an exact menu path such as `View > Scientific`. |
-| `virtual_display_create`, `move_window`, `virtual_display_destroy` | Create a software display, move a window and check its reported position, then remove the display. |
-| `chrome_list_tabs`, `chrome_open_tab`, `chrome_close_tab` | List, open or close Chrome tabs. |
-| `chrome_read_page`, `chrome_click`, `chrome_fill`, `chrome_eval` | Inspect a page, click by unique CSS selector or exact visible text, fill a field or run optional page JavaScript. |
+| `check_permissions`、`list_windows` | 检查权限、暂停状态和 Chrome 连接，查看窗口 ID、进程号、位置和大小 |
+| `screenshot_window`、`computer_actions` | 截取单个窗口，按截图像素执行一批动作，再返回新截图 |
+| `click_window`、`scroll_window` | 单独点击或滚动。默认用窗口内的逻辑坐标，`relative: false` 改用屏幕坐标。单独滚动以行为单位，正数向上 |
+| `type_text`、`press_key` | 向应用或指定进程输入文字、发送快捷键。同一进程有多个窗口时要给 `window_id` |
+| `get_ui_elements`、`ax_press`、`ax_set_value`、`click_menu` | 读取辅助功能控件、点击、填写文本框，或按完整菜单路径操作 |
+| `virtual_display_create`、`move_window`、`virtual_display_destroy` | 创建虚拟副屏、移动窗口、关闭副屏 |
+| `chrome_list_tabs`、`chrome_open_tab`、`chrome_close_tab` | 列出、打开和关闭 Chrome 标签页 |
+| `chrome_read_page`、`chrome_click`、`chrome_fill`、`chrome_eval` | 读取网页、按唯一选择器或准确文字点击、填表、执行脚本 |
 
-`click_window` uses process-directed events for native apps and a single Accessibility action for Electron or Chromium in `auto` mode. There is no automatic physical mouse fallback. Use `delivery: "hid"` only if you intend to move the physical cursor briefly. The exact window must be frontmost and the click point unobstructed. `computer_actions` never requests HID and rejects Chromium drag and double-click steps.
+`click_window` 默认的 `auto` 模式向原生应用定向发送事件。对 Electron 和 Chromium 应用，它会尝试一次辅助功能点击，失败不会改用物理鼠标。只有明确指定 `delivery: "hid"` 才会短暂移动鼠标，此时目标窗口必须在最前面，落点不能被遮住。`computer_actions` 不使用 HID，也不支持在 Chromium 窗口里拖拽或双击。
 
-## Pause and recovery
+## 暂停和恢复
 
-**Pause Control** in the menu bar stops further input from that server, including queued writes and virtual display changes. Resuming does not replay those writes. You can still inspect windows and tabs. The Chrome popup also has a separate **Pause** switch for browser writes. Neither switch undoes events already sent. If you run several MCP clients, each server has its own menu bar item.
+点菜单栏的「暂停操控」，当前服务会停止后续输入、队列中的写入和副屏变更。暂停时仍可查看窗口和标签页。点「恢复操控」不会重放之前的写入。多个客户端各有自己的菜单栏图标，Chrome 扩展也有独立的暂停开关。已经发给应用的事件不能撤销。
 
-The server accepts newline-delimited JSON requests up to 1 MiB. It queues up to 16 outstanding tool calls and runs one at a time. Closing stdin drains accepted requests and exits. Cancel a queued call with `notifications/cancelled`. After a Chrome timeout, inspect the tab before retrying.
+服务通过标准输入逐行读取 JSON，单条上限 1 MiB。最多同时接收 16 个未完成的工具调用，按顺序执行。可以用 `notifications/cancelled` 取消还在排队的请求。关闭标准输入后，服务处理完已接收的请求再退出。
 
-## Tests and limits
+## 测试与限制
 
-Run `Scripts/test-swift.sh` and `node --test Tests/Chrome/*.test.js`. Node is only needed for extension tests. The server has no external Swift packages.
+```bash
+Scripts/test-swift.sh
+node --test Tests/Chrome/*.test.js
+```
 
-After a release build, run `python3 Tests/Desktop/smoke.py` on a Mac with the permissions above for a desktop check. It opens a temporary AppKit window, sends input only to that window and compares the events it received with the requested coordinates and text.
+主程序不依赖第三方 Swift 包。Node 只用于扩展测试。编译发行版后，在有独立副屏和所需权限的 Mac 上运行 `python3 Tests/Desktop/smoke.py`。脚本在副屏创建临时窗口，核对窗口收到的点击坐标、拖动、滚动和输入内容，结束后关闭测试窗口。
 
-On Apple Silicon with macOS 26.7.3 and Swift 6.3.1, an AppKit test window received background clicks at the requested coordinates, a drag, scrolling, Unicode text and key events. Accessibility presses and field writes were read back. Moving that window onto a 1280 × 800 virtual display and removing the display were checked against WindowServer. Chrome 159 was tested in a separate profile with local pages, including pause and grouped-tab cleanup.
+实测环境为 Apple 芯片、macOS 26.7.3、Swift 6.3.1 和 Chrome 159。后台输入、辅助功能读写、虚拟副屏移窗和回收都在本机验证过。Chrome 使用独立用户配置和本地测试页，验证了暂停及标签页清理。
 
-- Some apps ignore background keyboard or mouse events. An event being posted does not prove the application acted on it. Check the returned screenshot or read the Accessibility tree.
-- Minimized windows and Stage Manager thumbnails may not have a usable frame. A screenshot may be blank or time out.
-- Window routing and virtual displays use private macOS interfaces, including `SkyLight`, `CGEventSetWindowLocation`, event field 51, `_AXUIElementGetWindow` and `CGVirtualDisplay`. System updates can change them. This build has not been tested on Intel, macOS 14 or macOS 15 desktops.
+- 部分应用会忽略后台按键或鼠标事件。发出事件不代表页面已经响应，请查看回图或读取控件确认。
+- 窗口最小化或被台前调度收进侧栏后，截图可能变成缩略图、空白或超时。
+- 窗口定位与虚拟副屏用到了 `SkyLight`、`CGEventSetWindowLocation`、事件字段 51、`_AXUIElementGetWindow` 和 `CGVirtualDisplay`。系统升级可能影响这些接口。尚未在 Intel Mac、macOS 14 和 macOS 15 的桌面上实测。
 
-## License
+## 许可证
 
-MIT
+[MIT](LICENSE)

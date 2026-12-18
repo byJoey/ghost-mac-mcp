@@ -37,14 +37,30 @@ func report(_ object: [String: Any]) {
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
-let window = NSWindow(contentRect: NSRect(x: 30, y: 30, width: 500, height: 300),
+// 从第一帧就在副屏创建，不先在用户桌面显示再移走。
+let candidates = NSScreen.screens.filter { screen in
+    guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return false }
+    return id.uint32Value != CGMainDisplayID() && CGDisplayIsInMirrorSet(id.uint32Value) == 0
+        && screen.visibleFrame.width >= 600 && screen.visibleFrame.height >= 450
+}
+guard let screen = candidates.first(where: { ["GhostMac AI Display", "GhostMac 虚拟副屏"].contains($0.localizedName) }) ?? candidates.first else {
+    report(["error": "A separate secondary display is required for this test."])
+    exit(0)
+}
+let rect = NSRect(x: floor(screen.visibleFrame.midX) - 250, y: floor(screen.visibleFrame.midY) - 150, width: 500, height: 300)
+let window = NSWindow(contentRect: rect,
                       styleMask: [.titled, .resizable], backing: .buffered, defer: false)
 let view = InputView(frame: NSRect(x: 0, y: 0, width: 500, height: 300))
-window.title = "GhostMac input test"
+window.title = "GhostMac 输入测试"
 window.contentView = view
 window.makeFirstResponder(view)
+window.setFrameOrigin(rect.origin)
+guard screen.visibleFrame.contains(window.frame) else {
+    report(["error": "The window does not fit on the secondary display."])
+    exit(0)
+}
 window.orderBack(nil)
-report(["id": window.windowNumber, "pid": getpid(), "top": window.frame.height - 300, "width": window.frame.width])
+report(["screen": screen.localizedName, "id": window.windowNumber, "pid": getpid(), "top": window.frame.height - 300, "width": window.frame.width])
 FileHandle.standardInput.readabilityHandler = { input in
     let data = input.availableData
     DispatchQueue.main.async {

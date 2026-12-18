@@ -1,5 +1,6 @@
 importScripts('page.js');
 
+const t = (key, value) => chrome.i18n.getMessage(key, value);
 const HOST = 'com.ghostmac.bridge';
 const RETRY = 'ghostmac-reconnect';
 const MAX_REPLY_BYTES = 900 * 1024;
@@ -16,23 +17,35 @@ let badgeTimer;
 const initialized = chrome.storage.local.get('paused').then(data => {
   paused = data.paused !== undefined && data.paused !== false;
 }, () => {
-  pauseError = 'Could not load the saved pause setting. Control is paused.';
+  pauseError = t('loadPauseError');
 });
 
 function refreshBadge(active = false) {
-  const text = paused ? 'OFF' : !connected ? '' : active ? 'AI' : 'ON';
+  const text = paused ? t('badgeOff') : !connected ? '' : active ? 'AI' : t('badgeOn');
   chrome.action.setBadgeText({ text });
   chrome.action.setBadgeBackgroundColor({ color: paused ? '#6b7280' : active ? '#2563eb' : '#16a34a' });
 }
 
-function messageOf(error) {
-  return String(error?.message || error || 'Unknown error').slice(0, 500);
+class ExtensionError extends Error {
+  constructor(key, value) {
+    super(t(key, value));
+  }
+}
+
+function messageOf(error, fallback = 'chromeError') {
+  if (error instanceof ExtensionError) return error.message;
+  const detail = String(error?.message || error || '').slice(0, 500);
+  if (/native messaging host not found/i.test(detail)) return t('hostNotFound');
+  if (/native messaging host is forbidden/i.test(detail)) return t('hostForbidden');
+  if (/no tab with id/i.test(detail)) return t('tabMissing');
+  if (/cannot access (?:contents|a chrome)|extensions gallery cannot be scripted/i.test(detail)) return t('tabRestricted');
+  return detail ? `${t(fallback)} ${detail}` : t(fallback);
 }
 
 function retryLater(error) {
   connected = false;
   port = null;
-  connectionError = messageOf(error);
+  connectionError = messageOf(error, 'hostFailed');
   refreshBadge();
   chrome.alarms.create(RETRY, { delayInMinutes: 0.5 });
 }
@@ -50,13 +63,13 @@ function connect() {
   connectionError = '';
   const timeout = setTimeout(() => {
     if (current !== port || connected) return;
-    retryLater('GhostMac did not start within 10 seconds. Check the native host installation.');
+    retryLater(new ExtensionError('hostTimeout'));
     current.disconnect();
   }, 10000);
   current.onDisconnect.addListener(() => {
     const error = chrome.runtime.lastError;
     clearTimeout(timeout);
-    if (current === port) retryLater(error || 'GhostMac disconnected. Retrying in 30 seconds.');
+    if (current === port) retryLater(error || new ExtensionError('hostDisconnected'));
   });
   const seen = new Set();
   current.onMessage.addListener(msg => {
@@ -79,9 +92,9 @@ async function respond(current, { id, action, params = {} }) {
   const generation = pauseGeneration;
   // 任一 await 之后，原连接可能已失效。暂停再恢复也不能重新激活旧指令。
   function guard() {
-    if (!connected || current !== port) throw new Error('GhostMac disconnected.');
+    if (!connected || current !== port) throw new ExtensionError('disconnectedError');
     if (action !== 'list_tabs' && action !== 'read_page' && (paused || generation !== pauseGeneration)) {
-      throw new Error('Control paused in the GhostMac extension.');
+      throw new ExtensionError('controlPaused');
     }
   }
   let reply;
@@ -94,7 +107,7 @@ async function respond(current, { id, action, params = {} }) {
     const result = await handleCommand(action, params, guard);
     reply = { id, result };
     if (new TextEncoder().encode(JSON.stringify(reply)).length > MAX_REPLY_BYTES) {
-      throw new Error('Result too large. Request less data. Check the tab before repeating any action.');
+      throw new ExtensionError('resultTooLarge');
     }
   } catch (error) {
     reply = { id, error: messageOf(error) };
@@ -113,7 +126,7 @@ function validId(id) {
 }
 
 function requireText(value, field) {
-  if (typeof value !== 'string' || !value.trim()) throw new Error(`Expected a non-empty ${field}.`);
+  if (typeof value !== 'string' || !value.trim()) throw new ExtensionError('emptyField', field);
   return value;
 }
 
@@ -122,9 +135,9 @@ function checkURL(value) {
   try {
     url = new URL(value);
   } catch {
-    throw new Error('Expected an HTTP or HTTPS URL.');
+    throw new ExtensionError('invalidURL');
   }
-  if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Only HTTP and HTTPS tabs are supported.');
+  if (!['http:', 'https:'].includes(url.protocol)) throw new ExtensionError('unsupportedURL');
 }
 
 const ownerKey = id => `owned:${id}`;
@@ -160,7 +173,7 @@ async function groupNewTab(created, title, guard) {
 }
 
 async function closeOwnedTabs(shownIds) {
-  if (!Array.isArray(shownIds)) throw new Error('Refresh the popup first.');
+  if (!Array.isArray(shownIds)) throw new ExtensionError('refreshPopup');
   const shown = new Set(shownIds);
   const tabs = await ownedTabs();
   for (const entry of tabs) {
@@ -191,7 +204,7 @@ async function handleCommand(action, params, guard) {
       try {
         if (await groupNewTab(tab, title, guard)) result.group = title;
       } catch {
-        result.warning = 'Tab opened but grouping did not finish. Check it before closing.';
+        result.warning = t('groupFailed');
       }
     }
     return result;
@@ -200,10 +213,10 @@ async function handleCommand(action, params, guard) {
   let id = params.tab_id;
   if (action === 'read_page' && id === undefined) {
     const active = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-    if (active.length !== 1) throw new Error('No unique active tab. Specify tab_id.');
+    if (active.length !== 1) throw new ExtensionError('noActiveTab');
     id = active[0].id;
   }
-  if (!validId(id)) throw new Error('Expected a positive integer tab_id.');
+  if (!validId(id)) throw new ExtensionError('invalidTabID');
   if (action === 'close_tab') {
     await chrome.tabs.remove(id);
     return { ok: true, tab_id: id };
@@ -214,37 +227,43 @@ async function handleCommand(action, params, guard) {
     case 'read_page':
       options.max_chars = params.max_chars === undefined ? 4000 : params.max_chars;
       if (!Number.isInteger(options.max_chars) || options.max_chars < 1 || options.max_chars > 50000) {
-        throw new Error('max_chars must be an integer between 1 and 50000.');
+        throw new ExtensionError('invalidMaxChars');
       }
       break;
     case 'click':
       if ((params.text === undefined) === (params.selector === undefined)) {
-        throw new Error('Provide either text or a CSS selector, not both.');
+        throw new ExtensionError('clickTarget');
       }
       if (params.selector !== undefined) options.selector = requireText(params.selector, 'selector');
       else options.text = requireText(params.text, 'text');
       break;
     case 'fill':
       options.selector = requireText(params.selector, 'selector');
-      if (typeof params.value !== 'string') throw new Error('Expected a string value.');
+      if (typeof params.value !== 'string') throw new ExtensionError('invalidValue');
       options.value = params.value;
       break;
     case 'eval':
       requireText(params.expression, 'expression');
       break;
     default:
-      throw new Error('Unknown Chrome action.');
+      throw new ExtensionError('unknownAction');
   }
   const tab = await chrome.tabs.get(id);
   checkURL(tab.url);
-  if (tab.pendingUrl && tab.pendingUrl !== tab.url) throw new Error('The tab is navigating. Read the page again.');
+  if (tab.pendingUrl && tab.pendingUrl !== tab.url) throw new ExtensionError('navigating');
   guard();
   const script = action === 'eval'
     ? { world: 'MAIN', func: evaluateInPage, args: [params.expression, tab.url] }
     : { func: inspectOrEdit, args: [action, options, tab.url] };
   const [frame] = await chrome.scripting.executeScript({ target: { tabId: id }, ...script });
-  if (!frame?.result) throw new Error('No result from the page. Check the tab before retrying.');
-  if (frame.result.error) throw new Error(frame.result.error);
+  if (!frame?.result) throw new ExtensionError('noResult');
+  // 页面脚本不依赖扩展 API，错误代码回到这里才翻译；保留 JavaScript 的原始异常细节。
+  if (frame.result.error === 'pageEvalError' && frame.result.detail) {
+    const error = new ExtensionError('pageEvalError');
+    error.message += ` ${String(frame.result.detail).slice(0, 500)}`;
+    throw error;
+  }
+  if (frame.result.error) throw new ExtensionError(frame.result.error);
   return { tab_id: id, ...frame.result };
 }
 
@@ -289,7 +308,7 @@ async function handlePopup(req) {
       pauseError = '';
     } catch {
       paused = true;
-      pauseError = 'Control is paused. Could not save this setting. Check it after restarting Chrome.';
+      pauseError = t('savePauseError');
     }
     refreshBadge();
   } else if (req.type === 'close_ai_tabs') {

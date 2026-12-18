@@ -7,8 +7,8 @@ enum ChromeBridge {
     static let name = "com.ghostmac.bridge"
     static let origin = "chrome-extension://koiobnohpdiiopchcokbeopcfofbdgnn/"
     static let messageLimit = 1024 * 1024
-    static let unavailable = "Chrome is not connected. Run ghost-mac-mcp --install-chrome-host, then reload the GhostMac extension in Chrome."
-    static let uncertain = "Chrome disconnected or timed out. The action may have run. Check the tab before retrying."
+    static let unavailable = L10n.text("Chrome is not connected. Run ghost-mac-mcp --install-chrome-host, then reload the GhostMac extension in Chrome.", "Chrome 未连接。请运行 ghost-mac-mcp --install-chrome-host，然后在 Chrome 中重新加载 GhostMac 扩展。")
+    static let uncertain = L10n.text("Chrome disconnected or timed out. The action may have run. Check the tab before retrying.", "Chrome 已断开或响应超时。操作可能已经执行，重试前请先查看标签页。")
 
     struct BridgeError: LocalizedError {
         let errorDescription: String?
@@ -29,32 +29,33 @@ enum ChromeBridge {
             let file = try Data(contentsOf: path)
             guard let old = try JSONSerialization.jsonObject(with: file) as? [String: Any],
                   old["name"] as? String == name, old["allowed_origins"] as? [String] == [origin] else {
-                throw BridgeError("The existing manifest is not a GhostMac installation: \(path.path)")
+                throw BridgeError(L10n.text("The existing manifest is not a GhostMac installation: \(path.path)", "现有配置不属于 GhostMac，未改动：\(path.path)"))
             }
         }
         if remove {
             if fm.fileExists(atPath: path.path) { try fm.removeItem(at: path) }
         } else {
             guard let binary = Bundle.main.executableURL?.resolvingSymlinksInPath(), ownCodeHash != nil else {
-                throw BridgeError("Build and sign the executable before installing the native host.")
+                throw BridgeError(L10n.text("Build and sign the executable before installing the native host.", "请先构建并签名可执行文件，再安装 Chrome 本机服务。"))
             }
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
             let data = try JSONSerialization.data(withJSONObject: manifest(executable: binary), options: [.prettyPrinted, .sortedKeys])
             try data.write(to: path, options: .atomic)
         }
-        print("\(remove ? "Removed" : "Installed"): \(path.path)")
+        let status = remove ? L10n.text("Removed", "已移除") : L10n.text("Installed", "已安装")
+        print("\(status): \(path.path)")
     }
 
     // 只在与浏览器同一用户的系统临时目录绑定；不依赖启动器各自设置的 TMPDIR。
     static func socketPath() throws -> String {
         var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
         let n = confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count)
-        guard n > 1, n <= buffer.count else { throw BridgeError("Cannot locate the user temporary directory.") }
+        guard n > 1, n <= buffer.count else { throw BridgeError(L10n.text("Cannot locate the user temporary directory.", "找不到当前用户的临时目录。")) }
         let root = URL(fileURLWithPath: String(cString: buffer), isDirectory: true).appendingPathComponent("ghostmac", isDirectory: true).path
-        guard mkdir(root, 0o700) == 0 || errno == EEXIST else { throw BridgeError("Cannot create the native host directory.") }
+        guard mkdir(root, 0o700) == 0 || errno == EEXIST else { throw BridgeError(L10n.text("Cannot create the native host directory.", "无法创建 Chrome 本机服务目录。")) }
         var info = stat()
         guard lstat(root, &info) == 0, info.st_uid == geteuid(), info.st_mode & S_IFMT == S_IFDIR,
-              info.st_mode & 0o077 == 0 else { throw BridgeError("Unsafe native host directory.") }
+              info.st_mode & 0o077 == 0 else { throw BridgeError(L10n.text("Unsafe native host directory.", "本机服务目录的所有者或权限不符合要求。")) }
         return root + "/bridge.sock"
     }
 
@@ -101,7 +102,7 @@ enum ChromeBridge {
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
         let bytes = path.utf8CString
-        guard bytes.count <= MemoryLayout.size(ofValue: address.sun_path) else { throw BridgeError("Socket path is too long.") }
+        guard bytes.count <= MemoryLayout.size(ofValue: address.sun_path) else { throw BridgeError(L10n.text("Socket path is too long.", "本机通信路径过长。")) }
         withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes.map { UInt8(bitPattern: $0) }) }
         let length = socklen_t(MemoryLayout.size(ofValue: address))
         address.sun_len = UInt8(length)
@@ -140,16 +141,16 @@ enum ChromeBridge {
         }
         let header = try readBytes(4)
         let count = Int(header.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) })
-        guard (1...messageLimit).contains(count) else { throw BridgeError("Invalid native message length.") }
+        guard (1...messageLimit).contains(count) else { throw BridgeError(L10n.text("Invalid native message length.", "原生消息长度无效。")) }
         guard let object = try JSONSerialization.jsonObject(with: readBytes(count)) as? [String: Any] else {
-            throw BridgeError("Invalid native message.")
+            throw BridgeError(L10n.text("Invalid native message.", "原生消息格式无效。"))
         }
         return object
     }
 
     static func writeMessage(_ message: [String: Any], to fd: Int32, until deadline: TimeInterval) throws {
         let payload = try JSONSerialization.data(withJSONObject: message, options: .withoutEscapingSlashes)
-        guard payload.count <= messageLimit else { throw BridgeError("Native message exceeds 1 MiB.") }
+        guard payload.count <= messageLimit else { throw BridgeError(L10n.text("Native message exceeds 1 MiB.", "原生消息超过 1 MiB，请减少单次发送的内容。")) }
         var data = withUnsafeBytes(of: UInt32(payload.count)) { Data($0) }
         data.append(payload)
         try data.withUnsafeBytes { buffer in
@@ -181,7 +182,7 @@ enum ChromeBridge {
                 var error: Int32 = 0, size = socklen_t(MemoryLayout<Int32>.size)
                 guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) == 0, error == 0 else { throw BridgeError(unavailable) }
             }
-            guard trustedPeer(fd) else { throw BridgeError("Untrusted Chrome host. Reload the extension and use the same GhostMac binary for all clients.") }
+            guard trustedPeer(fd) else { throw BridgeError(L10n.text("Untrusted Chrome host. Reload the extension and use the same GhostMac binary for all clients.", "Chrome 本机服务身份校验失败。请让所有客户端使用同一份 GhostMac 程序，再重新加载扩展。")) }
             return fd
         } catch {
             close(fd)
@@ -206,7 +207,7 @@ enum ChromeBridge {
             let greeting = try readMessage(fd, until: deadline)
             guard greeting["type"] as? String == "ready" else { throw BridgeError(unavailable) }
             if action != "list_tabs" && action != "read_page" && ControlGate.isBlocked {
-                throw BridgeError("Control is paused or this request was cancelled.")
+                throw BridgeError(L10n.text("Control is paused or this request was cancelled.", "操控已暂停或本次请求已取消。"))
             }
             try writeMessage(["id": id, "action": action, "params": params], to: fd, until: deadline)
             let response = try readMessage(fd, until: deadline)

@@ -1,3 +1,7 @@
+const t = key => chrome.i18n.getMessage(key);
+document.documentElement.lang = chrome.i18n.getUILanguage().replace('_', '-');
+for (const el of document.querySelectorAll('[data-i18n]')) el.textContent = t(el.dataset.i18n);
+
 const dot = document.getElementById('dot');
 const statusLabel = document.getElementById('status');
 const last = document.getElementById('last');
@@ -13,9 +17,9 @@ let revision = 0;
 async function update(request = { type: 'get_state' }) {
   clearTimeout(refreshTimer);
   const current = ++revision;
-  const response = await chrome.runtime.sendMessage(request).catch(err => ({ error: err.message }));
+  const response = await chrome.runtime.sendMessage(request).catch(() => ({ error: t('popupUnavailable') }));
   if (current !== revision) return;
-  error.textContent = response?.error || '';
+  error.textContent = response?.error || (response ? '' : t('popupUnavailable'));
   error.hidden = !error.textContent;
   if (!response?.tabIds) {
     closeAiBtn.disabled = true;
@@ -24,11 +28,11 @@ async function update(request = { type: 'get_state' }) {
   }
   state = response;
   dot.className = state.paused ? 'dot paused' : state.connected ? 'dot on' : 'dot';
-  statusLabel.textContent = state.paused ? 'Paused' : state.connected ? 'Connected' : state.connecting ? 'Connecting' : 'Disconnected';
-  pauseBtn.textContent = state.paused ? 'Resume' : 'Pause';
+  statusLabel.textContent = t(state.paused ? 'paused' : state.connected ? 'connected' : state.connecting ? 'connecting' : 'disconnected');
+  pauseBtn.textContent = t(state.paused ? 'resume' : 'pause');
   pauseBtn.disabled = false;
   reconnectBtn.disabled = state.connected || state.connecting;
-  last.textContent = state.lastAction;
+  last.textContent = state.lastAction === 'None' ? t('noAction') : t(`operation_${state.lastAction}`) || t('unknownAction');
   aiTabs.textContent = String(state.tabIds.length);
   closeAiBtn.disabled = !state.tabIds.length;
   if (state.connecting) refreshTimer = setTimeout(update, 500);

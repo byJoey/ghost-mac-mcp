@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>GhostMac Bridge</title>
+  <title data-i18n="extensionName">GhostMac Bridge</title>
   <style>
     :root {
       color-scheme: light dark;
@@ -89,21 +89,21 @@
 </head>
 <body>
   <div class="header">
-    <div class="title">GhostMac Bridge</div>
-    <div><span id="dot" class="dot"></span><span id="status">Disconnected</span></div>
+    <div class="title" data-i18n="extensionName">GhostMac Bridge</div>
+    <div><span id="dot" class="dot"></span><span id="status" data-i18n="disconnected">Disconnected</span></div>
   </div>
   <div class="meta">
-    <div>Host: com.ghostmac.bridge</div>
-    <div>Last action: <span id="last">None</span></div>
-    <div>Grouped GhostMac tabs: <span id="aiTabs">0</span></div>
+    <div><span data-i18n="host">Host:</span> com.ghostmac.bridge</div>
+    <div><span data-i18n="lastAction">Last action:</span> <span id="last" data-i18n="noAction">None</span></div>
+    <div><span data-i18n="groupedTabs">Grouped GhostMac tabs:</span> <span id="aiTabs">0</span></div>
     <div id="error" role="status" hidden></div>
   </div>
   <div class="actions">
-    <button id="pauseBtn" class="primary" disabled>Pause</button>
-    <button id="reconnectBtn">Reconnect</button>
+    <button id="pauseBtn" data-i18n="pause" class="primary" disabled>Pause</button>
+    <button id="reconnectBtn" data-i18n="reconnect">Reconnect</button>
   </div>
   <div class="actions" style="margin-top: 8px;">
-    <button id="closeAiBtn" disabled>Close grouped GhostMac tabs</button>
+    <button id="closeAiBtn" data-i18n="closeGroupedTabs" disabled>Close grouped GhostMac tabs</button>
   </div>
   <script src="popup.js"></script>
 </body>

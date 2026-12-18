@@ -146,11 +146,11 @@ enum WindowCapture {
 
     static func captureWindow(window: WindowInfo, maxDimension: Int = 1440) -> Result<Capture, Error> {
         guard CGPreflightScreenCaptureAccess() else {
-            return .failure(failure(403, "Screen Recording permission is required for the MCP host."))
+            return .failure(failure(403, "Screen Recording permission is required for the MCP host.", "请为 MCP 宿主应用开启“屏幕录制”权限。"))
         }
         // 系统请求取消后也可能稍后才回调。旧任务未退出前不再分配新的截屏缓冲。
         guard captureSlot.wait(timeout: .now()) == .success else {
-            return .failure(failure(503, "A previous capture has not finished. Try again later."))
+            return .failure(failure(503, "A previous capture has not finished. Try again later.", "上次截图尚未完成，请稍后重试。"))
         }
         let done = DispatchSemaphore(value: 0)
         var outcome: Result<Capture, Error>?
@@ -161,7 +161,7 @@ enum WindowCapture {
                 try Task.checkCancellation()
                 guard let scWin = content.windows.first(where: { $0.windowID == window.windowId }),
                       scWin.owningApplication?.processID == window.pid, validFrame(scWin.frame) else {
-                    throw failure(404, "Window is closed, minimized or no longer belongs to the target process.")
+                    throw failure(404, "Window is closed, minimized or no longer belongs to the target process.", "窗口已关闭、已最小化，或已不属于目标进程。")
                 }
                 let filter = SCContentFilter(desktopIndependentWindow: scWin)
                 let config = SCStreamConfiguration()
@@ -176,7 +176,7 @@ enum WindowCapture {
                 let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
                 try Task.checkCancellation()
                 guard let jpeg = encodeJPEG(cgImage: image, quality: 0.82) else {
-                    throw failure(500, "Failed to encode JPEG")
+                    throw failure(500, "Failed to encode JPEG", "截图转为 JPEG 失败。")
                 }
                 outcome = .success(Capture(base64: jpeg.base64EncodedString(), imgWidth: image.width,
                                            imgHeight: image.height, frame: frame))
@@ -186,9 +186,9 @@ enum WindowCapture {
         }
         guard done.wait(timeout: .now() + 10) == .success else {
             task.cancel()
-            return .failure(failure(504, "ScreenCaptureKit timed out. Check that the window is not minimized."))
+            return .failure(failure(504, "ScreenCaptureKit timed out. Check that the window is not minimized.", "ScreenCaptureKit 截图超时。请检查窗口是否已最小化。"))
         }
-        return outcome ?? .failure(failure(500, "ScreenCaptureKit did not return a frame."))
+        return outcome ?? .failure(failure(500, "ScreenCaptureKit did not return a frame.", "ScreenCaptureKit 未返回画面。"))
     }
 
     static func validFrame(_ frame: CGRect) -> Bool {
@@ -197,8 +197,8 @@ enum WindowCapture {
             && frame.size.width > 0 && frame.size.height > 0
     }
 
-    private static func failure(_ code: Int, _ message: String) -> NSError {
-        NSError(domain: "GhostMac", code: code, userInfo: [NSLocalizedDescriptionKey: message])
+    private static func failure(_ code: Int, _ english: String, _ chinese: String) -> NSError {
+        NSError(domain: "GhostMac", code: code, userInfo: [NSLocalizedDescriptionKey: L10n.text(english, chinese)])
     }
 
     private static func encodeJPEG(cgImage: CGImage, quality: CGFloat) -> Data? {

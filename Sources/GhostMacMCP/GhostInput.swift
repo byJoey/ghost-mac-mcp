@@ -14,12 +14,12 @@ enum GhostInput {
     private static let chromiumAXLock = NSLock()
     private static var chromiumAXEnabledPids: Set<pid_t> = []
 
-    private static func failure(_ code: Int, _ message: String) -> NSError {
-        NSError(domain: "GhostMac", code: code, userInfo: [NSLocalizedDescriptionKey: message])
+    private static func failure(_ code: Int, _ english: String, _ chinese: String) -> NSError {
+        NSError(domain: "GhostMac", code: code, userInfo: [NSLocalizedDescriptionKey: L10n.text(english, chinese)])
     }
 
     private static var interrupted: NSError {
-        failure(409, "Control paused or request cancelled. Some events may already have been delivered.")
+        failure(409, "Control paused or request cancelled. Some events may already have been delivered.", "操控已暂停或请求已取消。部分输入可能已经送达。")
     }
 
     private static func safeFrame(_ bounds: CGRect) -> Bool {
@@ -69,42 +69,45 @@ enum GhostInput {
     ) -> Result<[String: Any], Error> {
         guard let mode = clickDelivery(delivery.lowercased(), chromium: isElectronOrChromiumApp(pid: window.pid), clicks: clickCount, focus: focus),
               ["left", "right"].contains(button.lowercased()) else {
-            return .failure(failure(400, "Invalid click options. AX (including Electron auto) requires a single click and focus=false."))
+            return .failure(failure(400, "Invalid click options. AX (including Electron auto) requires a single click and focus=false.", "点击参数无效。AX 和 Electron 的 auto 模式只支持单击，且须设置 focus=false。"))
         }
         guard !ControlGate.isBlocked else { return .failure(interrupted) }
+        if (focus || mode == "hid") && DisplayPlacement.intersectsCanvas(window.bounds) {
+            return .failure(failure(409, "GhostMac display windows accept background input only. Use focus=false without HID.", "虚拟副屏上的窗口只接受后台输入。请设置 focus=false，不要使用 HID。"))
+        }
         let isRight = button.lowercased() == "right"
         // 台前调度可能只给出缩略图坐标。AX 路径在精确定位目标窗口后才换算落点。
         if mode == "ax" {
             return clickViaAX(window: window, x: x, y: y, relative: relative, isRight: isRight)
         }
         guard let screenPoint = checkedPoint(in: window.bounds, x: x, y: y, relative: relative) else {
-            return .failure(failure(400, "Click point outside the target window."))
+            return .failure(failure(400, "Click point outside the target window.", "点击位置超出目标窗口。"))
         }
-        guard CGPreflightPostEventAccess() else { return .failure(failure(403, "Event posting permission required.")) }
+        guard CGPreflightPostEventAccess() else { return .failure(failure(403, "Event posting permission required.", "请在系统设置的“隐私与安全性”里为宿主应用开启“辅助功能”，再发送输入事件。")) }
         guard ownsWindow(pid: window.pid, id: window.windowId, bounds: window.bounds) else {
-            return .failure(failure(409, "The target window moved or closed."))
+            return .failure(failure(409, "The target window moved or closed.", "目标窗口已移动或关闭。"))
         }
         if focus {
             guard !ControlGate.isBlocked else { return .failure(interrupted) }
             guard let app = NSRunningApplication(processIdentifier: window.pid), app.isActive || app.activate() else {
-                return .failure(failure(409, "Could not activate target application."))
+                return .failure(failure(409, "Could not activate target application.", "无法激活目标应用。"))
             }
             Thread.sleep(forTimeInterval: 0.12)
         }
         if mode == "hid" {
             return clickViaHID(window: window, screenPoint: screenPoint, isRight: isRight, clicks: clickCount)
         }
-        guard canRoutePointer else { return .failure(failure(501, "Window-local event routing unavailable.")) }
+        guard canRoutePointer else { return .failure(failure(501, "Window-local event routing unavailable.", "系统无法将鼠标事件单独发送到目标窗口。")) }
         guard let source = CGEventSource(stateID: .privateState),
               let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: screenPoint, mouseButton: .left) else {
-            return .failure(failure(500, "Failed to create mouse event."))
+            return .failure(failure(500, "Failed to create mouse event.", "无法创建鼠标事件。"))
         }
         if !focus {
             guard !ControlGate.isBlocked else { return .failure(interrupted) }
             SkyLightBridge.shared.makeKeyWindowInBackground(pid: window.pid, windowId: window.windowId)
         }
         guard ownsWindow(pid: window.pid, id: window.windowId, bounds: window.bounds) else {
-            return .failure(failure(409, "The target window moved or closed."))
+            return .failure(failure(409, "The target window moved or closed.", "目标窗口已移动或关闭。"))
         }
         VirtualCursorController.shared.animateClick(at: screenPoint, label: window.appName, pid: window.pid)
         tagEvent(move, window: window)
@@ -112,12 +115,12 @@ enum GhostInput {
         move.postToPid(window.pid)
         for i in 1...clickCount {
             guard let pair = mousePair(source: source, point: screenPoint, isRight: isRight, count: i) else {
-                return .failure(failure(500, "Failed to create mouse event."))
+                return .failure(failure(500, "Failed to create mouse event.", "无法创建鼠标事件。"))
             }
             tagEvent(pair.down, window: window)
             tagEvent(pair.up, window: window)
             guard ownsWindow(pid: window.pid, id: window.windowId, bounds: window.bounds) else {
-                return .failure(failure(409, "The target window moved or closed."))
+                return .failure(failure(409, "The target window moved or closed.", "目标窗口已移动或关闭。"))
             }
             guard !ControlGate.isBlocked else { return .failure(interrupted) }
             pair.down.postToPid(window.pid)
@@ -152,17 +155,17 @@ enum GhostInput {
     ) -> Result<[String: Any], Error> {
         guard (x == nil) == (y == nil),
               let point = checkedPoint(in: window.bounds, x: x ?? window.bounds.midX, y: y ?? window.bounds.midY, relative: x != nil && relative) else {
-            return .failure(failure(400, "Supply both x and y within the target window or neither."))
+            return .failure(failure(400, "Supply both x and y within the target window or neither.", "请同时提供窗口内的 x 和 y 坐标，或两项都留空。"))
         }
-        guard CGPreflightPostEventAccess() else { return .failure(failure(403, "Event posting permission required.")) }
-        guard canRoutePointer else { return .failure(failure(501, "Window-local event routing unavailable.")) }
+        guard CGPreflightPostEventAccess() else { return .failure(failure(403, "Event posting permission required.", "请在系统设置的“隐私与安全性”里为宿主应用开启“辅助功能”，再发送输入事件。")) }
+        guard canRoutePointer else { return .failure(failure(501, "Window-local event routing unavailable.", "系统无法将鼠标事件单独发送到目标窗口。")) }
         guard let source = CGEventSource(stateID: .privateState),
               let ev = CGEvent(scrollWheelEvent2Source: source, units: .line, wheelCount: 2, wheel1: deltaY, wheel2: deltaX, wheel3: 0) else {
-            return .failure(failure(500, "Failed to create scroll event."))
+            return .failure(failure(500, "Failed to create scroll event.", "无法创建滚动事件。"))
         }
         ev.location = point
         guard ownsWindow(pid: window.pid, id: window.windowId, bounds: window.bounds) else {
-            return .failure(failure(409, "The target window moved or closed."))
+            return .failure(failure(409, "The target window moved or closed.", "目标窗口已移动或关闭。"))
         }
         guard !ControlGate.isBlocked else { return .failure(interrupted) }
         guard postScroll(ev, source: source, to: window) else { return .failure(interrupted) }
@@ -193,16 +196,16 @@ enum GhostInput {
 
     private static func keyboardTarget(pid: pid_t, windowId: CGWindowID?, focus: Bool) -> NSError? {
         guard !ControlGate.isBlocked else { return interrupted }
-        guard CGPreflightPostEventAccess() else { return failure(403, "Event posting permission required.") }
+        guard CGPreflightPostEventAccess() else { return failure(403, "Event posting permission required.", "请在系统设置的“隐私与安全性”里为宿主应用开启“辅助功能”，再发送输入事件。") }
         guard pid > 0, let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated else {
-            return failure(404, "Target process not running.")
+            return failure(404, "Target process not running.", "目标进程未运行。")
         }
         guard let id = windowId else { return nil }
-        guard ownsWindow(pid: pid, id: id) else { return failure(409, "Window does not belong to the requested process.") }
+        guard ownsWindow(pid: pid, id: id) else { return failure(409, "Window does not belong to the requested process.", "这个窗口不属于指定的进程。") }
         if focus {
             guard !ControlGate.isBlocked else { return interrupted }
             guard SkyLightBridge.shared.makeKeyWindowInBackground(pid: pid, windowId: id) else {
-                return failure(409, "Cannot direct keyboard input to this window.")
+                return failure(409, "Cannot direct keyboard input to this window.", "无法向这个窗口发送键盘输入。")
             }
         }
         return nil
@@ -215,9 +218,9 @@ enum GhostInput {
     }
 
     static func typeText(pid: pid_t, appName: String, text: String, windowId: CGWindowID? = nil) -> Result<[String: Any], Error> {
-        guard !text.isEmpty else { return .failure(failure(400, "Text is empty.")) }
+        guard !text.isEmpty else { return .failure(failure(400, "Text is empty.", "输入文本不能为空。")) }
         guard let source = CGEventSource(stateID: .privateState) else {
-            return .failure(failure(500, "Failed to create event source."))
+            return .failure(failure(500, "Failed to create event source.", "无法创建输入事件源。"))
         }
         let utf16 = Array(text.utf16)
         var idx = 0
@@ -226,7 +229,7 @@ enum GhostInput {
             var slice = Array(utf16[idx..<end])
             guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
                   let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else {
-                return .failure(failure(500, "Failed to create keyboard event. Text may have been partially typed."))
+                return .failure(failure(500, "Failed to create keyboard event. Text may have been partially typed.", "无法创建键盘事件。部分文字可能已输入。"))
             }
             down.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
             up.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
@@ -262,11 +265,11 @@ enum GhostInput {
     }
 
     static func pressKey(pid: pid_t, appName: String, combo: String, windowId: CGWindowID? = nil) -> Result<[String: Any], Error> {
-        guard let (keyCode, flags) = parseKey(combo) else { return .failure(failure(400, "Invalid key combination.")) }
+        guard let (keyCode, flags) = parseKey(combo) else { return .failure(failure(400, "Invalid key combination.", "组合键无效。")) }
         guard let source = CGEventSource(stateID: .privateState),
               let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
-            return .failure(failure(500, "Failed to create keyboard event."))
+            return .failure(failure(500, "Failed to create keyboard event.", "无法创建键盘事件。"))
         }
         down.flags = flags
         up.flags = flags
@@ -371,11 +374,11 @@ enum GhostInput {
     }
 
     private static func axWrite(pid: pid_t, appName: String, title: String?, roleFilter: String?, value: String?) -> Result<[String: Any], Error> {
-        guard AXIsProcessTrusted() else { return .failure(failure(403, "Accessibility permission required.")) }
+        guard AXIsProcessTrusted() else { return .failure(failure(403, "Accessibility permission required.", "请为宿主应用开启“辅助功能”权限。")) }
         guard !ControlGate.isBlocked else { return .failure(interrupted) }
         let needle = title?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let wantedRole = roleFilter?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard needle != "", wantedRole != "" else { return .failure(failure(400, "Empty AX title or role.")) }
+        guard needle != "", wantedRole != "" else { return .failure(failure(400, "Empty AX title or role.", "指定的 AX title 或 role 不能为空。")) }
         let root = AXUIElementCreateApplication(pid)
         if isElectronOrChromiumApp(pid: pid) { ensureChromiumAccessibility(pid: pid, appEl: root) }
         var candidates: [(element: AXUIElement, role: String, labels: [String])] = []
@@ -408,13 +411,13 @@ enum GhostInput {
         }
 
         guard visit(root, depth: 0), .now() < deadline else {
-            return .failure(ControlGate.isBlocked ? interrupted : failure(409, "Could not fully inspect the AX tree. No action performed."))
+            return .failure(ControlGate.isBlocked ? interrupted : failure(409, "Could not fully inspect the AX tree. No action performed.", "未能完整读取辅助功能树，未执行操作。"))
         }
         guard let index = uniqueMatch(candidates.map { $0.labels }, title: title) else {
-            return .failure(failure(409, "No unique actionable AX element. Specify a more precise title or role."))
+            return .failure(failure(409, "No unique actionable AX element. Specify a more precise title or role.", "无法确定唯一可操作的控件。请提供更准确的 title 或 role。"))
         }
         let target = candidates[index]
-        guard belongsToProcess(target.element, pid: pid) else { return .failure(failure(409, "AX target changed.")) }
+        guard belongsToProcess(target.element, pid: pid) else { return .failure(failure(409, "AX target changed.", "目标控件已变化。")) }
         if let frame = axFrame(target.element) {
             VirtualCursorController.shared.animateClick(at: CGPoint(x: frame.midX, y: frame.midY), label: appName, pid: pid)
         }
@@ -425,7 +428,7 @@ enum GhostInput {
         } else {
             err = AXUIElementPerformAction(target.element, kAXPressAction as CFString)
         }
-        guard err == .success else { return .failure(failure(Int(err.rawValue), "AX action failed with AXError \(err.rawValue).")) }
+        guard err == .success else { return .failure(failure(Int(err.rawValue), "AX action failed with AXError \(err.rawValue).", "辅助功能操作失败，错误码 AXError \(err.rawValue)。")) }
         var result: [String: Any] = [
             "ok": true, "method": value == nil ? "AXUIElementPerformAction(AXPress)" : "AXUIElementSetAttributeValue(AXValue)",
             "app": appName, "pid": Int(pid), "role": target.role, "title": target.labels.first ?? "", "physical_cursor_moved": false
@@ -436,31 +439,31 @@ enum GhostInput {
 
     static func clickMenu(pid: pid_t, appName: String, path: String) -> Result<[String: Any], Error> {
         let components = path.components(separatedBy: ">").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        guard !components.contains("") else { return .failure(failure(400, "Empty menu path segment.")) }
-        guard AXIsProcessTrusted() else { return .failure(failure(403, "Accessibility permission required.")) }
+        guard !components.contains("") else { return .failure(failure(400, "Empty menu path segment.", "菜单路径中的每一级都要有名称。")) }
+        guard AXIsProcessTrusted() else { return .failure(failure(403, "Accessibility permission required.", "请为宿主应用开启“辅助功能”权限。")) }
         let app = AXUIElementCreateApplication(pid)
         guard var target = axElement(app, kAXMenuBarAttribute) else {
-            return .failure(failure(404, "Could not access the menu bar."))
+            return .failure(failure(404, "Could not access the menu bar.", "无法访问菜单栏。"))
         }
         for (index, name) in components.enumerated() {
             guard !ControlGate.isBlocked else { return .failure(interrupted) }
             guard let children = axChildren(target),
                   let match = uniqueMatch(children.map { [axString($0, kAXTitleAttribute) ?? ""] }, title: name, allowPartial: false) else {
-                return .failure(failure(409, "No unique exact menu match for '\(name)'."))
+                return .failure(failure(409, "No unique exact menu match for '\(name)'.", "无法唯一匹配菜单项“\(name)”。请检查名称是否完全一致。"))
             }
             target = children[match]
             if index < components.count - 1 {
                 guard let submenus = axChildren(target)?.filter({ axString($0, kAXRoleAttribute) == kAXMenuRole }),
                       submenus.count == 1, let submenu = submenus.first else {
-                    return .failure(failure(409, "No unique submenu for '\(name)'."))
+                    return .failure(failure(409, "No unique submenu for '\(name)'.", "无法确定“\(name)”对应的子菜单。"))
                 }
                 target = submenu
             }
         }
-        guard belongsToProcess(target, pid: pid) else { return .failure(failure(409, "Menu target changed.")) }
+        guard belongsToProcess(target, pid: pid) else { return .failure(failure(409, "Menu target changed.", "目标菜单项已变化。")) }
         guard !ControlGate.isBlocked else { return .failure(interrupted) }
         let err = AXUIElementPerformAction(target, kAXPressAction as CFString)
-        guard err == .success else { return .failure(failure(Int(err.rawValue), "AX menu press failed with AXError \(err.rawValue).")) }
+        guard err == .success else { return .failure(failure(Int(err.rawValue), "AX menu press failed with AXError \(err.rawValue).", "点击菜单项失败，错误码 AXError \(err.rawValue)。")) }
         return .success(["ok": true, "method": "AXMenuBar.AXPress", "app": appName, "path": path, "physical_cursor_moved": false])
     }
 
@@ -504,7 +507,7 @@ enum GhostInput {
 
     static func moveWindow(_ window: WindowInfo, to requested: CGPoint) -> Result<[String: Any], Error> {
         guard let x = Int32(exactly: requested.x.rounded()), let y = Int32(exactly: requested.y.rounded()) else {
-            return .failure(failure(400, "Invalid window position."))
+            return .failure(failure(400, "Invalid window position.", "窗口位置无效。"))
         }
         var point = CGPoint(x: Int(x), y: Int(y))
         func verified(_ method: String) -> [String: Any]? {
@@ -531,7 +534,7 @@ enum GhostInput {
            let result = verified("AXPosition") {
             return .success(result)
         }
-        return .failure(failure(409, "Could not verify the requested position. Check list_windows before continuing."))
+        return .failure(failure(409, "Could not verify the requested position. Check list_windows before continuing.", "无法确认窗口是否移到了指定位置。请先调用 list_windows 核对。"))
     }
 
     // Chromium 首次开启无障碍树后需等应用生成节点。
@@ -628,27 +631,27 @@ enum GhostInput {
     }
 
     private static func clickViaAX(window: WindowInfo, x: Double, y: Double, relative: Bool, isRight: Bool) -> Result<[String: Any], Error> {
-        guard AXIsProcessTrusted() else { return .failure(failure(403, "Accessibility permission required.")) }
+        guard AXIsProcessTrusted() else { return .failure(failure(403, "Accessibility permission required.", "请为宿主应用开启“辅助功能”权限。")) }
         let app = AXUIElementCreateApplication(window.pid)
         if isElectronOrChromiumApp(pid: window.pid) { ensureChromiumAccessibility(pid: window.pid, appEl: app) }
         let action = isRight ? "AXShowMenu" : "AXPress"
         guard let target = axWindowElement(appEl: app, window: window), let bounds = axFrame(target),
               let point = checkedPoint(in: bounds, x: x, y: y, relative: relative) else {
-            return .failure(failure(409, "No unique AX window containing this point."))
+            return .failure(failure(409, "No unique AX window containing this point.", "无法确定该坐标对应的唯一 AX 窗口。"))
         }
         guard let (el, frame) = axElementAtPoint(app: app, target: target, pid: window.pid, point: point, action: action) else {
-            return .failure(ControlGate.isBlocked ? interrupted : failure(409, "No unique \(action) target. No physical click attempted."))
+            return .failure(ControlGate.isBlocked ? interrupted : failure(409, "No unique \(action) target. No physical click attempted.", "无法确定唯一的 \(action) 目标，未使用物理鼠标点击。"))
         }
         let role = axString(el, kAXRoleAttribute) ?? ""
         let title = axString(el, kAXTitleAttribute) ?? ""
         let desc = axString(el, kAXDescriptionAttribute) ?? ""
         guard ownsWindow(pid: window.pid, id: window.windowId), axFrame(target) == bounds,
               let owner = axElement(el, kAXWindowAttribute), CFEqual(owner, target), axFrame(el) == frame else {
-            return .failure(failure(409, "AX target changed before click."))
+            return .failure(failure(409, "AX target changed before click.", "点击前目标控件已变化。"))
         }
         guard !ControlGate.isBlocked else { return .failure(interrupted) }
         let err = AXUIElementPerformAction(el, action as CFString)
-        guard err == .success else { return .failure(failure(502, "AX action failed with AXError \(err.rawValue). No retry attempted.")) }
+        guard err == .success else { return .failure(failure(502, "AX action failed with AXError \(err.rawValue). No retry attempted.", "辅助功能操作失败，错误码 AXError \(err.rawValue)。未重试。")) }
         VirtualCursorController.shared.animateClick(at: point, label: window.appName, pid: window.pid)
         return .success([
             "ok": true, "method": "AXUIElementPerformAction(\(action))", "app": window.appName,
@@ -683,18 +686,18 @@ enum GhostInput {
     }
 
     private static func clickViaHID(window: WindowInfo, screenPoint: CGPoint, isRight: Bool, clicks: Int) -> Result<[String: Any], Error> {
-        guard AXIsProcessTrusted() else { return .failure(failure(403, "HID requires Accessibility permission.")) }
+        guard AXIsProcessTrusted() else { return .failure(failure(403, "HID requires Accessibility permission.", "使用 HID 前，请为宿主应用开启“辅助功能”权限。")) }
         func targetVisible() -> Bool {
             guard let list = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else { return false }
             return isHIDTarget(window, at: screenPoint, frontPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
                                windows: list, overlayPID: getpid())
         }
-        let notVisible = failure(409, "HID requires the exact frontmost window with an unobstructed click point.")
+        let notVisible = failure(409, "HID requires the exact frontmost window with an unobstructed click point.", "使用 HID 时，目标窗口必须在最前方，且点击位置不能被遮挡。")
         guard targetVisible() else { return .failure(notVisible) }
         guard let saved = CGEvent(source: nil)?.location,
               let source = CGEventSource(stateID: .hidSystemState),
               let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: screenPoint, mouseButton: .left) else {
-            return .failure(failure(500, "Cannot save cursor position or prepare HID event."))
+            return .failure(failure(500, "Cannot save cursor position or prepare HID event.", "无法保存光标位置或创建 HID 事件。"))
         }
         guard !ControlGate.isBlocked else { return .failure(interrupted) }
         move.post(tap: .cghidEventTap)
@@ -703,7 +706,7 @@ enum GhostInput {
         Thread.sleep(forTimeInterval: 0.03)
         for i in 1...clicks {
             guard let pair = mousePair(source: source, point: screenPoint, isRight: isRight, count: i) else {
-                return .failure(failure(500, "Failed to create mouse event."))
+                return .failure(failure(500, "Failed to create mouse event.", "无法创建鼠标事件。"))
             }
             // 悬停和前一次点击均可能弹出新菜单或使窗口消失。
             guard targetVisible() else { return .failure(notVisible) }

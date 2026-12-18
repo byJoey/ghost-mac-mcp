@@ -15,6 +15,16 @@ struct ControlTests {
                               height: 1200, limit: 1600, timestamp: 100, generation: 1)
     }
 
+    @Test func uiLanguageAndToolNames() {
+        #expect(L10n.prefersChinese(override: nil, languages: ["zh-Hans-SG", "en-SG"]))
+        #expect(L10n.prefersChinese(override: "zh_CN", languages: ["en-US"]))
+        #expect(!L10n.prefersChinese(override: "en", languages: ["zh-Hant-TW"]))
+        #expect(!L10n.prefersChinese(override: nil, languages: ["de-DE", "zh"]))
+        #expect(L10n.prefersChinese(override: "auto", languages: ["zh-Hant"]))
+        let toolNames = Set(MCPServer.toolDefinitions().compactMap { $0["name"] as? String })
+        #expect(Set(L10n.actionNames.keys) == toolNames)
+    }
+
     @Test func explicitTargetsNeverFallBack() {
         let windows = [window(), window(id: 4, title: "AB"), window(id: 5, pid: 10, name: "Test Helper")]
         func pick(_ id: Int? = nil, _ app: String? = nil, _ title: String? = nil) -> UInt32? {
@@ -108,7 +118,7 @@ struct ControlTests {
         let id = String(SHA256.hash(data: bytes).prefix(16).flatMap { [alphabet[Int($0 >> 4)], alphabet[Int($0 & 15)]] })
         let file = ChromeBridge.manifest(executable: URL(fileURLWithPath: "/example"))
         #expect(file["allowed_origins"] as? [String] == ["chrome-extension://\(id)/"])
-        #expect(manifest["version"] as? String == "0.3.0")
+        #expect(manifest["version"] as? String == "0.3.1")
         #expect(!ChromeBridge.trustedChrome())
     }
 

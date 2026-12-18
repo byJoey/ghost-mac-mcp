@@ -28,7 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func handleToolCall(name: String, args: [String: Any]) -> MCPToolResult {
         if !reads.contains(name) && ControlGate.isBlocked {
-            return .failure("Control paused or request cancelled. Issue a new request after resuming.")
+            return .failure(L10n.text("Control paused or request cancelled. Issue a new request after resuming.", "操控已暂停或请求已取消。恢复后请重新发起操作。"))
         }
         if !reads.contains(name) && name != "computer_actions" { computer.invalidate() }
         let targetApp = args["app"] as? String
@@ -56,40 +56,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return computer.perform(args)
         case "screenshot_window", "click_window", "scroll_window", "move_window":
             guard let win = WindowCapture.resolveWindow(windowId: wid, app: targetApp, title: title) else {
-                return .failure("No unique window matches all supplied fields. Use list_windows and specify window_id.")
+                return .failure(L10n.text("No unique window matches all supplied fields. Use list_windows and specify window_id.", "无法唯一确定窗口。请用 list_windows 查找窗口，再指定 window_id。"))
             }
             StatusBarController.shared.beginActivity(app: win.appName, action: name)
             defer { StatusBarController.shared.endActivity() }
-            WindowBadgeController.shared.showBadge(for: win)
+            if name != "move_window" { WindowBadgeController.shared.showBadge(for: win) }
             if name == "screenshot_window" {
                 return computer.screenshot(win, maxDimension: args["max_dimension"] as? Int ?? 1440)
             }
             if name == "scroll_window" {
                 guard let dy = args["delta_y"] as? Int32, let dx = (args["delta_x"] ?? NSNumber(value: 0)) as? Int32 else {
-                    return .failure("Expected 32-bit scroll deltas.")
+                    return .failure(L10n.text("Expected 32-bit scroll deltas.", "滚动距离需要用 32 位整数表示。"))
                 }
                 return .from(GhostInput.scrollWindow(window: win, x: x, y: y, relative: relative, deltaY: dy, deltaX: dx))
             }
             if name == "move_window" {
-                let point: CGPoint
                 if args["to_virtual_display"] as? Bool == true {
-                    let info = VirtualDisplayManager.shared.info
-                    guard info["active"] as? Bool == true, let bx = info["bounds_x"] as? Int, let by = info["bounds_y"] as? Int else {
-                        return .failure("Virtual display is not active. Call virtual_display_create first.")
-                    }
-                    point = CGPoint(x: bx + 40, y: by + 40)
-                } else if let x, let y {
-                    point = CGPoint(x: x, y: y)
-                } else { return .failure("Provide x/y or to_virtual_display=true.") }
-                return .from(GhostInput.moveWindow(win, to: point))
+                    return .from(VirtualDisplayManager.shared.moveHere(win))
+                }
+                guard let x, let y else { return .failure(L10n.text("Provide x/y or to_virtual_display=true.", "请提供 x、y 坐标，或设置 to_virtual_display=true。")) }
+                return .from(GhostInput.moveWindow(win, to: CGPoint(x: x, y: y)))
             }
-            guard let x, let y else { return .failure("Missing click point.") }
+            guard let x, let y else { return .failure(L10n.text("Missing click point.", "请提供点击坐标。")) }
             return .from(GhostInput.clickWindow(window: win, x: x, y: y, relative: relative,
                                                 button: args["button"] as? String ?? "left", clickCount: args["click_count"] as? Int ?? 1,
                                                 focus: args["focus"] as? Bool ?? false, delivery: args["delivery"] as? String ?? "auto"))
         case "type_text", "press_key", "get_ui_elements", "ax_press", "ax_set_value", "click_menu":
             guard let target = WindowCapture.resolvePid(pid: args["pid"] as? Int, app: targetApp) else {
-                return .failure("No unique running application matches all supplied fields. Use list_windows and specify pid.")
+                return .failure(L10n.text("No unique running application matches all supplied fields. Use list_windows and specify pid.", "无法唯一确定正在运行的应用。请用 list_windows 查找进程，再指定 pid。"))
             }
             let (pid, appName) = target
             StatusBarController.shared.beginActivity(app: appName, action: name)
@@ -97,16 +91,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if name == "type_text" || name == "press_key" {
                 let windows = WindowCapture.listWindows().filter { $0.pid == pid && (wid == nil || Int($0.windowId) == wid) }
                 guard windows.count == 1, let window = windows.first else {
-                    return .failure("Specify a unique window_id belonging to the target process.")
+                    return .failure(L10n.text("Specify a unique window_id belonging to the target process.", "请指定该进程下的一个 window_id。"))
                 }
                 WindowBadgeController.shared.showBadge(for: window)
                 if let text = args["text"] as? String {
                     return .from(GhostInput.typeText(pid: pid, appName: appName, text: text, windowId: window.windowId))
                 }
-                guard let key = args["key"] as? String else { return .failure("Missing key.") }
+                guard let key = args["key"] as? String else { return .failure(L10n.text("Missing key.", "请指定按键 key。")) }
                 return .from(GhostInput.pressKey(pid: pid, appName: appName, combo: key, windowId: window.windowId))
             }
-            guard AXIsProcessTrusted() else { return .failure("Accessibility permission required.") }
+            guard AXIsProcessTrusted() else { return .failure(L10n.text("Accessibility permission required.", "请在“系统设置 → 隐私与安全性 → 辅助功能”中授权。")) }
             if name == "get_ui_elements" {
                 let depth = args["max_depth"] as? Int ?? (GhostInput.isElectronOrChromiumApp(pid: pid) ? 16 : 6)
                 let elements = GhostInput.getUIElements(pid: pid, roleFilter: role, titleFilter: title, maxDepth: depth,
@@ -118,7 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let value = args["value"] as? String {
                 return .from(GhostInput.axSetValue(pid: pid, appName: appName, title: title, roleFilter: role, value: value))
             }
-            guard let title else { return .failure("Missing element title.") }
+            guard let title else { return .failure(L10n.text("Missing element title.", "请提供控件标题。")) }
             return .from(GhostInput.axPress(pid: pid, appName: appName, title: title, roleFilter: role))
         case "virtual_display_create":
             return .from(VirtualDisplayManager.shared.create(width: args["width"] as? Int ?? 1440,
@@ -132,7 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if name != "chrome_list_tabs" { WindowBadgeController.shared.showBadge(forApp: "Google Chrome") }
             return .from(ChromeBridge.call(action: String(name.dropFirst("chrome_".count)), params: args))
         default:
-            return .failure("Unknown tool: \(name)")
+            return .failure(L10n.text("Unknown tool: \(name)", "未知工具：\(name)"))
         }
     }
 }
@@ -146,10 +140,10 @@ if let option = arguments.first {
         case "--install-chrome-host", "--uninstall-chrome-host":
             try ChromeBridge.install(remove: option == "--uninstall-chrome-host")
         case ChromeBridge.origin:
-            guard ChromeBridge.trustedChrome() else { throw ChromeBridge.BridgeError("Expected a Google Chrome native messaging connection.") }
+            guard ChromeBridge.trustedChrome() else { throw ChromeBridge.BridgeError(L10n.text("Expected a Google Chrome native messaging connection.", "此入口只接受 Google Chrome 发起的原生通信连接。")) }
             try ChromeBridge.serve(path: ChromeBridge.socketPath())
         default:
-            throw ChromeBridge.BridgeError("Usage: ghost-mac-mcp [--install-chrome-host | --uninstall-chrome-host]")
+            throw ChromeBridge.BridgeError(L10n.text("Usage: ghost-mac-mcp [--install-chrome-host | --uninstall-chrome-host]", "用法：ghost-mac-mcp [--install-chrome-host | --uninstall-chrome-host]"))
         }
         exit(EXIT_SUCCESS)
     } catch {

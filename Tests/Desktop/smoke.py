@@ -40,6 +40,9 @@ def main():
         subprocess.run(['swiftc', ROOT / 'Tests/Desktop/Fixture.swift', '-o', fixture], check=True)
         with start(ROOT / '.build/release/ghost-mac-mcp') as server, start(fixture) as app:
             target = receive(app)
+            if 'error' in target:
+                raise RuntimeError(target['error'])
+            print('测试屏幕:', target['screen'])
             request_id = 0
 
             def call(name, fail=False, **args):
@@ -88,7 +91,8 @@ def main():
             assert current['down'] == current['up'] == 2 and current['drags'] >= 1, current
             assert current['text'] == '后台输入42a' and current['scroll'] == -50, current
             assert (current['x'], current['y']) == (100, 80), current
-            assert 'Stale' in call('computer_actions', fail=True, capture_id=capture, actions=[click])
+            stale = call('computer_actions', fail=True, capture_id=capture, actions=[click])
+            assert 'Stale' in stale or '已失效' in stale, stale
             state('R')
             time.sleep(0.25)
             assert 'completed_actions=0' in call('computer_actions', fail=True, capture_id=after, actions=[click])

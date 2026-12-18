@@ -44,7 +44,7 @@ struct MCPServerTests {
         let results = try replies.map { try #require($0["result"] as? Object) }
         #expect(results[0]["protocolVersion"] as? String == "2024-11-05")
         #expect(results[1]["protocolVersion"] as? String == "2025-11-25")
-        #expect((results[1]["serverInfo"] as? Object)?["version"] as? String == "0.3.0")
+        #expect((results[1]["serverInfo"] as? Object)?["version"] as? String == "0.3.1")
         #expect(replies[2]["id"] as? String == "list")
         let tools = try #require(results[2]["tools"] as? [Object])
         #expect(Set(tools.compactMap { $0["name"] as? String }).count == 22)
@@ -53,6 +53,46 @@ struct MCPServerTests {
             let schema = try #require(tool["inputSchema"] as? Object)
             #expect(schema["additionalProperties"] as? Bool == false)
         }
+    }
+
+    @Test func toolDescriptionsFollowLanguageWithoutChangingTheProtocol() throws {
+        func inspect(_ value: Any, chinese: Bool, expectsDescription: Bool = false) throws -> Any {
+            if var object = value as? Object {
+                if expectsDescription {
+                    let description = try #require(object["description"] as? String)
+                    #expect(!description.isEmpty)
+                    #expect(description.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) } == chinese)
+                }
+                object.removeValue(forKey: "description")
+                if let fields = object.removeValue(forKey: "properties") as? Object {
+                    object = try object.mapValues { try inspect($0, chinese: chinese) }
+                    object["properties"] = try fields.mapValues { try inspect($0, chinese: chinese, expectsDescription: true) }
+                    return object
+                }
+                return try object.mapValues { try inspect($0, chinese: chinese) }
+            }
+            if let array = value as? [Any] { return try array.map { try inspect($0, chinese: chinese) } }
+            return value
+        }
+        func protocolData(chinese: Bool) throws -> Data {
+            let tools = MCPServer.toolDefinitions(chinese: chinese)
+            #expect(tools.count == 22)
+            let schemas = try tools.map { try inspect($0, chinese: chinese, expectsDescription: true) }
+            return try JSONSerialization.data(withJSONObject: schemas, options: [.sortedKeys])
+        }
+        let zh = try protocolData(chinese: true)
+        let en = try protocolData(chinese: false)
+        #expect(zh == en)
+        let automatic = MCPServer.toolDefinitions().compactMap { $0["description"] as? String }
+        #expect(automatic == MCPServer.toolDefinitions(chinese: L10n.chinese).compactMap { $0["description"] as? String })
+    }
+
+    @Test func validationMessagesKeepParameterNamesInBothLanguages() throws {
+        let request = try request(1, "chrome_close_tab", [:])
+        let response = try exchange([request])
+        let error = try #require(response.first?["error"] as? Object)
+        #expect(error["code"] as? Int == -32602)
+        #expect(error["message"] as? String == (L10n.chinese ? "缺少必填参数 tab_id。" : "Missing required argument: tab_id."))
     }
 
     @Test func testMalformedFramesRecoverWithoutExecutingTools() throws {

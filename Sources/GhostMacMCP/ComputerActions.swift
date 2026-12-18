@@ -22,7 +22,7 @@ final class ComputerActions {
         func relativePoint(_ point: Object) throws -> CGPoint {
             guard let x = number(point["x"]), let y = number(point["y"]),
                   x >= 0, x < Double(width), y >= 0, y < Double(height) else {
-                throw Problem("Point outside the screenshot. Use image pixels measured from the top-left.")
+                throw Problem("Point outside the screenshot. Use image pixels measured from the top-left.", "坐标超出截图范围。请以截图左上角为原点，按像素填写坐标。")
             }
             return CGPoint(x: x * bounds.width / CGFloat(width), y: y * bounds.height / CGFloat(height))
         }
@@ -41,7 +41,7 @@ final class ComputerActions {
 
     struct Problem: LocalizedError {
         let errorDescription: String?
-        init(_ message: String) { errorDescription = message }
+        init(_ english: String, _ chinese: String) { errorDescription = L10n.text(english, chinese) }
     }
 
     static let definition: Object = {
@@ -85,19 +85,21 @@ final class ComputerActions {
         last = nil
         let stamp = ControlGate.snapshot()
         switch WindowCapture.captureWindow(window: win, maxDimension: maxDimension) {
-        case .failure(let error): return .failure(prefix + "Capture failed: " + error.localizedDescription)
+        case .failure(let error): return .failure(prefix + L10n.text("Capture failed: ", "截图失败：") + error.localizedDescription)
         case .success(let img):
             let frame = Frame(id: UUID().uuidString, window: win, bounds: img.frame, width: img.imgWidth, height: img.imgHeight,
                               limit: maxDimension, timestamp: Self.now, generation: stamp.generation)
             guard let latest = WindowCapture.resolveWindow(windowId: Int(win.windowId), app: nil),
                   frame.matches(latest, now: Self.now), latest.title == win.title else {
-                return .failure(prefix + "The window changed during capture. Take a fresh screenshot.")
+                return .failure(prefix + L10n.text("The window changed during capture. Take a fresh screenshot.", "截图时窗口发生变化，请重新截图。"))
             }
             let scale = String(format: "rel_x=image_x*%.6f, rel_y=image_y*%.6f", img.frame.width / CGFloat(img.imgWidth), img.frame.height / CGFloat(img.imgHeight))
+            let mapping = L10n.text("computer_actions: use image pixels. click_window: \(scale).",
+                                     "computer_actions 使用截图像素坐标。调用 click_window 时请换算为窗口坐标：\(scale)。")
             let caption = """
             \(prefix)window_id=\(win.windowId) pid=\(win.pid) image=\(img.imgWidth)x\(img.imgHeight) px
             capture_id=\(frame.id)
-            computer_actions: use image pixels. click_window: \(scale).
+            \(mapping)
             """
             last = frame
             return .image(base64: img.base64, mimeType: "image/jpeg", caption: caption)
@@ -111,10 +113,10 @@ final class ComputerActions {
 
     /// 先校验完整批次，后面的键名、坐标或参数错了也不执行第一步。
     static func plan(_ raw: Any?, frame: Frame, chromium: Bool) throws -> [Step] {
-        guard let actions = raw as? [Object], (1...12).contains(actions.count) else { throw Problem("Expected 1 to 12 actions.") }
+        guard let actions = raw as? [Object], (1...12).contains(actions.count) else { throw Problem("Expected 1 to 12 actions.", "每批须包含 1 到 12 个操作。") }
         var textUnits = 0, waitBudget = 0
         return try actions.enumerated().map { index, item in
-            let invalid = Problem("Invalid or unsupported action at step \(index + 1).")
+            let invalid = Problem("Invalid or unsupported action at step \(index + 1).", "第 \(index + 1) 步的操作无效或不受支持。")
             func keys(_ allowed: String...) throws {
                 guard Set(item.keys).isSubset(of: Set(allowed + ["type"])) else { throw invalid }
             }
@@ -129,7 +131,7 @@ final class ComputerActions {
                 return .click(try frame.relativePoint(item), button, 1)
             case "double_click":
                 try keys("x", "y")
-                guard !chromium else { throw Problem("Chromium AX does not support double-click. No HID fallback.") }
+                guard !chromium else { throw Problem("Chromium AX does not support double-click. No HID fallback.", "Chromium 的辅助功能不支持双击，不会改用 HID 点击。") }
                 return .click(try frame.relativePoint(item), "left", 2)
             case "move":
                 try keys("x", "y")
@@ -145,7 +147,7 @@ final class ComputerActions {
                 try keys("text")
                 guard let text = item["text"] as? String, !text.isEmpty else { throw invalid }
                 textUnits += text.utf16.count
-                guard textUnits <= 2048 else { throw Problem("Batch limit: 2048 UTF-16 units of text.") }
+                guard textUnits <= 2048 else { throw Problem("Batch limit: 2048 UTF-16 units of text.", "每批输入的文本总长不能超过 2048 个 UTF-16 码元。") }
                 return .type(text)
             case "keypress":
                 try keys("keys")
@@ -158,11 +160,11 @@ final class ComputerActions {
                 try keys("ms")
                 guard let n = number(item["ms"] ?? 500), let ms = Int(exactly: n), (0...2000).contains(ms) else { throw invalid }
                 waitBudget += ms
-                guard waitBudget <= 5000 else { throw Problem("Batch limit: 5000 ms of waiting.") }
+                guard waitBudget <= 5000 else { throw Problem("Batch limit: 5000 ms of waiting.", "每批的总等待时间不能超过 5000 毫秒。") }
                 return .wait(ms)
             case "screenshot":
                 try keys()
-                guard index == actions.count - 1 else { throw Problem("A screenshot may only end a batch.") }
+                guard index == actions.count - 1 else { throw Problem("A screenshot may only end a batch.", "screenshot 只能放在最后一步。") }
                 return .screenshot
             default: throw invalid
             }
@@ -171,7 +173,7 @@ final class ComputerActions {
 
     func perform(_ args: Object) -> MCPToolResult {
         guard let frame = last, args["capture_id"] as? String == frame.id,
-              frame.generation == ControlGate.snapshot().generation else { return .failure("Stale capture_id. Take a new screenshot_window first.") }
+              frame.generation == ControlGate.snapshot().generation else { return .failure(L10n.text("Stale capture_id. Take a new screenshot_window first.", "capture_id 已失效，请先调用 screenshot_window 重新截图。")) }
         let steps: [Step]
         do { steps = try Self.plan(args["actions"], frame: frame, chromium: GhostInput.isElectronOrChromiumApp(pid: frame.window.pid)) }
         catch { return .failure(error.localizedDescription) }
@@ -183,11 +185,11 @@ final class ComputerActions {
         do {
             let deadline = Self.now + 15
             func check() throws {
-                guard !ControlGate.isBlocked else { throw Problem("Control was paused.") }
-                guard Self.now < deadline else { throw Problem("Batch timed out.") }
+                guard !ControlGate.isBlocked else { throw Problem("Control was paused.", "操控已暂停。") }
+                guard Self.now < deadline else { throw Problem("Batch timed out.", "这批操作已超时。") }
                 guard let current = WindowCapture.resolveWindow(windowId: Int(window.windowId), app: nil),
                       frame.matches(current, now: Self.now), completed != 0 || current.title == window.title else {
-                    throw Problem("Window changed, moved, closed or capture expired. Take a new screenshot.")
+                    throw Problem("Window changed, moved, closed or capture expired. Take a new screenshot.", "窗口状态或位置已变化，或截图已过期。请重新截图。")
                 }
             }
             for step in steps {
@@ -198,10 +200,12 @@ final class ComputerActions {
             }
             try check()
             guard let current = WindowCapture.resolveWindow(windowId: Int(window.windowId), app: nil),
-                  frame.matches(current, now: Self.now) else { throw Problem("Window changed before capture.") }
+                  frame.matches(current, now: Self.now) else { throw Problem("Window changed before capture.", "截图前窗口已变化。") }
             return screenshot(current, maxDimension: frame.limit, prefix: "completed_actions=\(completed)\n")
         } catch {
-            return .failure("completed_actions=\(completed)\n\(error.localizedDescription) Inspect the window before retrying; earlier input is not undone.")
+            let reminder = L10n.text("Inspect the window before retrying; earlier input is not undone.",
+                                      "之前的输入不会撤销，请先检查窗口再重试。")
+            return .failure("completed_actions=\(completed)\n\(error.localizedDescription) \(reminder)")
         }
     }
 
@@ -216,7 +220,7 @@ final class ComputerActions {
         case .wait(let ms):
             var remaining = ms
             while remaining > 0 {
-                guard !ControlGate.isBlocked else { throw Problem("Wait cancelled.") }
+                guard !ControlGate.isBlocked else { throw Problem("Wait cancelled.", "已取消等待。") }
                 let part = min(remaining, 25)
                 Thread.sleep(forTimeInterval: Double(part) / 1000)
                 remaining -= part
@@ -228,14 +232,14 @@ final class ComputerActions {
     }
 
     private static func pointer(_ step: Step, window: WindowInfo, check: () throws -> Void) throws {
-        guard GhostInput.canRoutePointer else { throw Problem("Window-local event routing unavailable.") }
+        guard GhostInput.canRoutePointer else { throw Problem("Window-local event routing unavailable.", "系统无法将鼠标事件单独发送到目标窗口。") }
         guard CGPreflightPostEventAccess(), let source = CGEventSource(stateID: .privateState) else {
-            throw Problem("Event posting permission required.")
+            throw Problem("Event posting permission required.", "请在系统设置的“隐私与安全性”里为宿主应用开启“辅助功能”，再发送输入事件。")
         }
         func position(_ point: CGPoint) -> CGPoint { CGPoint(x: window.bounds.minX + point.x, y: window.bounds.minY + point.y) }
         func mouse(_ type: CGEventType, _ point: CGPoint) throws -> CGEvent {
             guard let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: position(point), mouseButton: .left) else {
-                throw Problem("Could not create mouse event.")
+                throw Problem("Could not create mouse event.", "无法创建鼠标事件。")
             }
             return event
         }
@@ -251,13 +255,13 @@ final class ComputerActions {
             VirtualCursorController.shared.animateMove(to: position(point), label: window.appName, pid: window.pid)
         case let .scroll(point, dx, dy):
             guard let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: -dy, wheel2: -dx, wheel3: 0) else {
-                throw Problem("Could not create scroll event.")
+                throw Problem("Could not create scroll event.", "无法创建滚动事件。")
             }
             event.location = position(point)
             try check()
-            guard GhostInput.postScroll(event, source: source, to: window) else { throw Problem("Scroll cancelled.") }
+            guard GhostInput.postScroll(event, source: source, to: window) else { throw Problem("Scroll cancelled.", "已取消滚动。") }
         case .drag(let points):
-            guard let start = points.first else { throw Problem("Missing drag start point.") }
+            guard let start = points.first else { throw Problem("Missing drag start point.", "缺少拖动起点。") }
             let down = try mouse(.leftMouseDown, start), up = try mouse(.leftMouseUp, start)
             try check()
             post(down)
@@ -270,7 +274,7 @@ final class ComputerActions {
                 post(event)
                 up.location = position(point)
             }
-        default: throw Problem("Expected a pointer action.")
+        default: throw Problem("Expected a pointer action.", "请指定鼠标操作。")
         }
     }
 }

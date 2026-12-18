@@ -1,7 +1,7 @@
 // executeScript 只复制函数本身，不能依赖扩展或网页的全局辅助函数。
 function inspectOrEdit(action, options, expectedURL) {
   if (!['http:', 'https:'].includes(location.protocol) || location.href !== expectedURL) {
-    return { error: 'The tab navigated. Read the page again before continuing.' };
+    return { error: 'pageNavigated' };
   }
 
   // UTF-16 截断到半个代理对时，宿主的 JSON 解码会拒收整条回复。
@@ -55,21 +55,21 @@ function inspectOrEdit(action, options, expectedURL) {
     try {
       matches = document.querySelectorAll(options.selector);
     } catch {
-      return { error: 'Invalid CSS selector.' };
+      return { error: 'pageInvalidSelector' };
     }
   } else {
     const needle = options.text.trim().toLowerCase();
     const candidates = document.querySelectorAll('a,button,input[type="submit"],input[type="button"],[role="button"],[role="tab"],[role="menuitem"]');
     matches = Array.from(candidates).filter(el => visible(el) && label(el).toLowerCase() === needle);
   }
-  if (!matches.length) return { error: 'Element not found.' };
-  if (matches.length !== 1) return { error: 'Multiple elements matched. Use a unique CSS selector.' };
+  if (!matches.length) return { error: 'pageMissing' };
+  if (matches.length !== 1) return { error: 'pageAmbiguous' };
   const el = matches[0];
   if (!visible(el) || el.matches(':disabled') || el.closest('[inert],[aria-disabled="true"]')) {
-    return { error: 'The element is hidden or disabled.' };
+    return { error: 'pageDisabled' };
   }
   if (action === 'click') {
-    if (typeof el.click !== 'function') return { error: 'The element does not support clicks.' };
+    if (typeof el.click !== 'function') return { error: 'pageNotClickable' };
     const text = excerpt(label(el), 80);
     el.click();
     return { ok: true, tag: el.localName, text };
@@ -77,12 +77,12 @@ function inspectOrEdit(action, options, expectedURL) {
 
   if (!el.matches('input,textarea') || el.readOnly ||
       ['hidden', 'file', 'button', 'image', 'reset', 'submit', 'radio', 'checkbox'].includes(el.type)) {
-    return { error: 'Select an editable input or textarea.' };
+    return { error: 'pageNotEditable' };
   }
   // 先在未挂载的同类元素校验，避免浏览器把不支持的值直接改成空串。
   const probe = el.cloneNode(false);
   probe.value = options.value;
-  if (probe.value !== options.value) return { error: 'The field does not accept this value.' };
+  if (probe.value !== options.value) return { error: 'pageRejectedValue' };
   const proto = el.localName === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, options.value);
   el.dispatchEvent(new Event('input', { bubbles: true }));
@@ -92,7 +92,7 @@ function inspectOrEdit(action, options, expectedURL) {
 
 async function evaluateInPage(expression, expectedURL) {
   if (!['http:', 'https:'].includes(location.protocol) || location.href !== expectedURL) {
-    return { error: 'The tab navigated. Read the page again before continuing.' };
+    return { error: 'pageNavigated' };
   }
   try {
     let run;
@@ -106,6 +106,6 @@ async function evaluateInPage(expression, expectedURL) {
     const value = await run();
     return { value: value ?? null };
   } catch (error) {
-    return { error: String(error?.message || error || 'Evaluation failed.') };
+    return { error: 'pageEvalError', detail: String(error?.message || error || '') };
   }
 }

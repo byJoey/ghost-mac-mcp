@@ -60,7 +60,7 @@ private final class WindowBadgeView: NSView {
 
         // Crisp SF Symbol icon
         iconView.frame = NSRect(x: 19, y: 5, width: 14, height: 14)
-        if let img = NSImage(systemSymbolName: "cursorarrow.rays", accessibilityDescription: "AI Active") {
+        if let img = NSImage(systemSymbolName: "cursorarrow.rays", accessibilityDescription: L10n.text("AI Active", "AI 正在操作")) {
             let cfg = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
             let configured = img.withSymbolConfiguration(cfg) ?? img
             configured.isTemplate = true
