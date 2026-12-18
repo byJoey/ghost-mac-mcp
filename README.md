@@ -1,6 +1,14 @@
 # ghost-mac-mcp
 
-A Swift MCP server for macOS with no third-party packages. It controls desktop apps without moving your physical mouse cursor or raising background windows.
+A Swift MCP server for macOS with no third-party packages. It controls desktop apps without moving your physical mouse cursor or raising background windows, and includes a Manifest V3 Chrome extension for background tab control without remote debugging prompts.
+
+## Install with your AI agent
+
+Copy and paste this prompt into your AI coding agent:
+
+```text
+Clone https://github.com/byJoey/ghost-mac-mcp.git to ~/ghost-mac-mcp, run `swift build -c release`, register ~/ghost-mac-mcp/.build/release/ghost-mac-mcp as an MCP server named `ghost-mac` in my MCP client config, and give me the path to ~/ghost-mac-mcp/chrome-extension so I can load it in chrome://extensions if I want Chrome tab control.
+```
 
 ## How it works
 
@@ -9,6 +17,7 @@ A Swift MCP server for macOS with no third-party packages. It controls desktop a
 - Captures individual windows with `ScreenCaptureKit` instead of full-screen screenshots.
 - Exposes a menu bar status item alongside two click-through overlays: a virtual cursor with click ripples, and a frosted badge pinned to the top-right corner of the controlled window.
 - Creates an optional software virtual monitor through `CGVirtualDisplay` and moves target windows onto it with `SLSMoveWindow`.
+- Runs a loopback WebSocket server on `127.0.0.1:18765` using `Network.framework` so the bundled Manifest V3 Chrome extension can read and interact with background Chrome tabs through `chrome.tabs` and `chrome.scripting`.
 
 ## Requirements
 
@@ -40,11 +49,21 @@ The compiled binary is written to `.build/release/ghost-mac-mcp`.
 
 When the MCP client closes `stdin`, the process exits and removes its menu bar item and overlays.
 
+## Chrome extension setup
+
+To control tabs in your main Chrome profile without remote debugging prompts or debugging banners:
+
+1. Open `chrome://extensions` in Google Chrome.
+2. Enable Developer mode in the top-right corner.
+3. Click Load unpacked and select the `chrome-extension/` folder from this repository.
+
+The extension connects automatically to `ws://127.0.0.1:18765` whenever `ghost-mac-mcp` is running. Its popup shows connection status and includes a Pause toggle.
+
 ## Tools
 
 | Tool | Purpose |
 | --- | --- |
-| `check_permissions` | Return Accessibility, Screen Recording, pause state, SkyLight status, and virtual display info |
+| `check_permissions` | Return Accessibility, Screen Recording, pause state, SkyLight status, virtual display info, and Chrome extension status |
 | `list_windows` | List visible and background windows with `window_id`, `pid`, bounds, and `on_screen` state |
 | `screenshot_window` | Capture a single window and return coordinate mapping |
 | `click_window` | Send left or right mouse clicks to window-relative or screen coordinates |
@@ -58,6 +77,13 @@ When the MCP client closes `stdin`, the process exits and removes its menu bar i
 | `virtual_display_create` | Create a software virtual monitor |
 | `virtual_display_destroy` | Destroy the active software virtual monitor |
 | `move_window` | Move a window to target coordinates or onto the active virtual display |
+| `chrome_list_tabs` | List open Chrome tabs |
+| `chrome_open_tab` | Open a URL in Chrome, in the background by default |
+| `chrome_close_tab` | Close a Chrome tab by `tab_id` |
+| `chrome_read_page` | Read title, URL, text, and interactive selectors from a Chrome tab |
+| `chrome_click` | Click an element in a Chrome tab by CSS selector or visible text |
+| `chrome_fill` | Fill an input or textarea in a Chrome tab and dispatch `input` and `change` events |
+| `chrome_eval` | Execute JavaScript in a Chrome tab and return the result |
 
 ## Menu bar controls
 
@@ -72,9 +98,11 @@ Tested on Apple Silicon with macOS 26.7.3 and Swift 6.3.1:
 - Verified `check_permissions`, `list_windows`, `screenshot_window`, `click_window`, `scroll_window`, `ax_press`, `click_menu`, and `get_ui_elements` on Calculator, Mail, and Antigravity.
 - Verified `ax_set_value` and `type_text` with synthetic focus against an off-screen TextEdit window and read the text back.
 - Verified `virtual_display_create`, `move_window`, and `virtual_display_destroy`.
+- Verified the loopback WebSocket bridge on `127.0.0.1:18765` and `chrome_list_tabs` roundtrip against a local test client.
 
 Not tested yet:
 
+- Loading `chrome-extension/` inside live Chrome tabs across complex web apps
 - `press_key` across different target apps
 - Intel Macs, macOS 14, and macOS 15
 - Focus suppression across Chromium and Electron apps

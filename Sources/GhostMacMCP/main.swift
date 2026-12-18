@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         StatusBarController.shared.setup()
+        ChromeBridge.shared.start(port: 18765)
         let mcp = MCPServer(toolExecutor: handleToolCall)
         server = mcp
         mcp.start()
@@ -24,7 +25,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 "paused_by_user": StatusBarController.shared.isPaused,
                 "virtual_cursor_enabled": StatusBarController.shared.showVirtualCursor,
                 "skylight_background_focus": SkyLightBridge.shared.isAvailable,
-                "virtual_display": VirtualDisplayManager.shared.info
+                "virtual_display": VirtualDisplayManager.shared.info,
+                "chrome_extension_connected": ChromeBridge.shared.isConnected,
+                "chrome_bridge_port": Int(ChromeBridge.shared.port)
             ])
 
         case "list_windows":
@@ -282,6 +285,99 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 "x": Int(targetPt.x),
                 "y": Int(targetPt.y)
             ])
+
+        case "chrome_list_tabs":
+            StatusBarController.shared.beginActivity(app: "Chrome", action: "chrome_list_tabs")
+            defer { StatusBarController.shared.endActivity() }
+            switch ChromeBridge.shared.call(action: "list_tabs") {
+            case .success(let res): return .json(res)
+            case .failure(let err): return .text(err.localizedDescription, isError: true)
+            }
+
+        case "chrome_open_tab":
+            if StatusBarController.shared.isPaused {
+                return .text("Action blocked: GhostMac is paused by the user in the menu bar.", isError: true)
+            }
+            guard let url = args["url"] as? String else { return .text("Missing url.", isError: true) }
+            let active = args["active"] as? Bool ?? false
+            StatusBarController.shared.beginActivity(app: "Chrome", action: "chrome_open_tab")
+            WindowBadgeController.shared.showBadge(forApp: "Google Chrome")
+            defer { StatusBarController.shared.endActivity() }
+            switch ChromeBridge.shared.call(action: "open_tab", params: ["url": url, "active": active]) {
+            case .success(let res): return .json(res)
+            case .failure(let err): return .text(err.localizedDescription, isError: true)
+            }
+
+        case "chrome_close_tab":
+            if StatusBarController.shared.isPaused {
+                return .text("Action blocked: GhostMac is paused by the user in the menu bar.", isError: true)
+            }
+            guard let tabId = intArg(args["tab_id"]) else { return .text("Missing tab_id.", isError: true) }
+            StatusBarController.shared.beginActivity(app: "Chrome", action: "chrome_close_tab")
+            defer { StatusBarController.shared.endActivity() }
+            switch ChromeBridge.shared.call(action: "close_tab", params: ["tab_id": tabId]) {
+            case .success(let res): return .json(res)
+            case .failure(let err): return .text(err.localizedDescription, isError: true)
+            }
+
+        case "chrome_read_page":
+            var params: [String: Any] = ["max_chars": intArg(args["max_chars"]) ?? 4000]
+            if let tid = intArg(args["tab_id"]) { params["tab_id"] = tid }
+            StatusBarController.shared.beginActivity(app: "Chrome", action: "chrome_read_page")
+            WindowBadgeController.shared.showBadge(forApp: "Google Chrome")
+            defer { StatusBarController.shared.endActivity() }
+            switch ChromeBridge.shared.call(action: "read_page", params: params) {
+            case .success(let res): return .json(res)
+            case .failure(let err): return .text(err.localizedDescription, isError: true)
+            }
+
+        case "chrome_click":
+            if StatusBarController.shared.isPaused {
+                return .text("Action blocked: GhostMac is paused by the user in the menu bar.", isError: true)
+            }
+            var params: [String: Any] = [:]
+            if let tid = intArg(args["tab_id"]) { params["tab_id"] = tid }
+            if let sel = args["selector"] as? String { params["selector"] = sel }
+            if let txt = args["text"] as? String { params["text"] = txt }
+            StatusBarController.shared.beginActivity(app: "Chrome", action: "chrome_click")
+            WindowBadgeController.shared.showBadge(forApp: "Google Chrome")
+            defer { StatusBarController.shared.endActivity() }
+            switch ChromeBridge.shared.call(action: "click", params: params) {
+            case .success(let res): return .json(res)
+            case .failure(let err): return .text(err.localizedDescription, isError: true)
+            }
+
+        case "chrome_fill":
+            if StatusBarController.shared.isPaused {
+                return .text("Action blocked: GhostMac is paused by the user in the menu bar.", isError: true)
+            }
+            guard let sel = args["selector"] as? String, let val = args["value"] as? String else {
+                return .text("Missing selector or value.", isError: true)
+            }
+            var params: [String: Any] = ["selector": sel, "value": val]
+            if let tid = intArg(args["tab_id"]) { params["tab_id"] = tid }
+            StatusBarController.shared.beginActivity(app: "Chrome", action: "chrome_fill")
+            WindowBadgeController.shared.showBadge(forApp: "Google Chrome")
+            defer { StatusBarController.shared.endActivity() }
+            switch ChromeBridge.shared.call(action: "fill", params: params) {
+            case .success(let res): return .json(res)
+            case .failure(let err): return .text(err.localizedDescription, isError: true)
+            }
+
+        case "chrome_eval":
+            if StatusBarController.shared.isPaused {
+                return .text("Action blocked: GhostMac is paused by the user in the menu bar.", isError: true)
+            }
+            guard let expr = args["expression"] as? String else { return .text("Missing expression.", isError: true) }
+            var params: [String: Any] = ["expression": expr]
+            if let tid = intArg(args["tab_id"]) { params["tab_id"] = tid }
+            StatusBarController.shared.beginActivity(app: "Chrome", action: "chrome_eval")
+            WindowBadgeController.shared.showBadge(forApp: "Google Chrome")
+            defer { StatusBarController.shared.endActivity() }
+            switch ChromeBridge.shared.call(action: "eval", params: params) {
+            case .success(let res): return .json(res)
+            case .failure(let err): return .text(err.localizedDescription, isError: true)
+            }
 
         default:
             return .text("Unknown tool: \(name)", isError: true)

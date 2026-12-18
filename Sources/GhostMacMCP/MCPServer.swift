@@ -315,6 +315,85 @@ final class MCPServer {
                         "to_virtual_display": ["type": "boolean", "description": "If true, places the window at the top-left of the active GhostMac virtual display."]
                     ]
                 ]
+            ],
+            [
+                "name": "chrome_list_tabs",
+                "description": "List open Google Chrome tabs through the GhostMac Chrome extension without triggering remote debugging prompts.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [:]
+                ]
+            ],
+            [
+                "name": "chrome_open_tab",
+                "description": "Open a URL in Google Chrome through the GhostMac Chrome extension (background by default).",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "url": ["type": "string", "description": "URL to open."],
+                        "active": ["type": "boolean", "description": "Whether to switch focus to the new tab (default false)."]
+                    ],
+                    "required": ["url"]
+                ]
+            ],
+            [
+                "name": "chrome_close_tab",
+                "description": "Close a Chrome tab by tab_id through the GhostMac Chrome extension.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "tab_id": ["type": "integer", "description": "Chrome tab ID from chrome_list_tabs."]
+                    ],
+                    "required": ["tab_id"]
+                ]
+            ],
+            [
+                "name": "chrome_read_page",
+                "description": "Read title, URL, visible text, and interactive elements from a Chrome tab in the background.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "tab_id": ["type": "integer", "description": "Target tab ID (defaults to active tab)."],
+                        "max_chars": ["type": "integer", "description": "Max text characters to return (default 4000)."]
+                    ]
+                ]
+            ],
+            [
+                "name": "chrome_click",
+                "description": "Click an element in a background Chrome tab by CSS selector or visible text without moving the mouse.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "tab_id": ["type": "integer", "description": "Target tab ID (defaults to active tab)."],
+                        "selector": ["type": "string", "description": "CSS selector to click."],
+                        "text": ["type": "string", "description": "Fallback visible text match if selector is omitted."]
+                    ]
+                ]
+            ],
+            [
+                "name": "chrome_fill",
+                "description": "Fill an input or textarea in a background Chrome tab by CSS selector and dispatch input/change events.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "tab_id": ["type": "integer", "description": "Target tab ID (defaults to active tab)."],
+                        "selector": ["type": "string", "description": "CSS selector of the input/textarea."],
+                        "value": ["type": "string", "description": "Text value to fill."]
+                    ],
+                    "required": ["selector", "value"]
+                ]
+            ],
+            [
+                "name": "chrome_eval",
+                "description": "Execute JavaScript in a background Chrome tab and return the JSON-serializable result.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "tab_id": ["type": "integer", "description": "Target tab ID (defaults to active tab)."],
+                        "expression": ["type": "string", "description": "JavaScript expression or function body returning a value."]
+                    ],
+                    "required": ["expression"]
+                ]
             ]
         ]
     }

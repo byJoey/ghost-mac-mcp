@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>GhostMac Bridge</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 14px;
+      width: 240px;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+      font-size: 13px;
+      color: #111827;
+      background: #ffffff;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+    }
+    .title {
+      font-weight: 600;
+      font-size: 14px;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #9ca3af;
+      display: inline-block;
+      margin-right: 6px;
+    }
+    .dot.on { background: #16a34a; }
+    .dot.paused { background: #d97706; }
+    .meta {
+      color: #6b7280;
+      font-size: 12px;
+      margin-bottom: 12px;
+      line-height: 1.5;
+    }
+    .actions {
+      display: flex;
+      gap: 8px;
+    }
+    button {
+      flex: 1;
+      padding: 7px 10px;
+      border-radius: 6px;
+      border: 1px solid #d1d5db;
+      background: #f9fafb;
+      color: #111827;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    button:hover { background: #f3f4f6; }
+    button.primary {
+      background: #111827;
+      color: #ffffff;
+      border-color: #111827;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="title">GhostMac Bridge</div>
+    <div><span id="dot" class="dot"></span><span id="status">Disconnected</span></div>
+  </div>
+  <div class="meta">
+    <div>Endpoint: <span id="endpoint">ws://127.0.0.1:18765</span></div>
+    <div>Last action: <span id="last">None</span></div>
+  </div>
+  <div class="actions">
+    <button id="pauseBtn" class="primary">Pause</button>
+    <button id="reconnectBtn">Reconnect</button>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>
