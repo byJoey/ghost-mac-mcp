@@ -1,0 +1,33 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build release binary (arm64)
+        run: swift build -c release --arch arm64
+
+      - name: Package archive
+        run: |
+          mkdir -p dist
+          cp .build/arm64-apple-macosx/release/ghost-mac-mcp dist/
+          tar -czf ghost-mac-mcp-macos-arm64.tar.gz -C dist ghost-mac-mcp
+          shasum -a 256 ghost-mac-mcp-macos-arm64.tar.gz > ghost-mac-mcp-macos-arm64.tar.gz.sha256
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ghost-mac-mcp-macos-arm64.tar.gz
+            ghost-mac-mcp-macos-arm64.tar.gz.sha256
+          generate_release_notes: true
