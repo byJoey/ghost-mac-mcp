@@ -30,13 +30,30 @@ function i18n(locale) {
   };
 }
 
+function popupDocument() {
+  const nodes = {};
+  function createElement(tag) {
+    return {
+      tag, children: [],
+      addEventListener(type, handler) { this[type] = handler; },
+      append(...children) { this.children.push(...children); },
+      replaceChildren(...children) { this.children = children; }
+    };
+  }
+  const document = {
+    documentElement: {}, createElement, querySelectorAll: () => [],
+    getElementById(id) { return nodes[id] ??= createElement('div'); }
+  };
+  return { document, nodes };
+}
+
 function fixture(loadSettings = async () => ({}), locale = 'en') {
   const ports = [], alarms = [], timers = new Map(), records = {}, scripts = [];
   const tabs = [
     { id: 1, groupId: 9, windowId: 4, active: false, url },
     { id: 2, groupId: -1, windowId: 4, active: true, url }
   ];
-  const groups = [{ id: 9, title: 'AI', windowId: 4 }];
+  const groups = [{ id: 9, title: 'example.test', windowId: 4 }];
   let nextTab = 3, nextGroup = 10, seq = 0;
   const get = id => tabs.find(tab => tab.id === id);
   const chrome = {
@@ -60,6 +77,7 @@ function fixture(loadSettings = async () => ({}), locale = 'en') {
       }
     },
     storage: {
+      onChanged: event(),
       local: { get: loadSettings, set: async () => {} },
       session: {
         get: async key => key ? { [key]: records[key] } : structuredClone(records),
@@ -94,6 +112,8 @@ function fixture(loadSettings = async () => ({}), locale = 'en') {
       onRemoved: event(), onUpdated: event(), onDetached: event()
     },
     tabGroups: {
+      onUpdated: event(),
+      get: async id => structuredClone(groups.find(g => g.id === id)),
       query: async () => structuredClone(groups),
       update: async (id, changes) => Object.assign(groups.find(g => g.id === id), changes)
     },
@@ -375,12 +395,7 @@ for (const [locale, connected, read, paused, resume] of [
     const { chrome, ready, call, popup } = fixture(undefined, locale);
     await ready();
     await call('read_page');
-    const nodes = {};
-    const document = {
-      documentElement: {},
-      getElementById(id) { return nodes[id] ??= { addEventListener(_, fn) { this.click = fn; } }; },
-      querySelectorAll() { return []; }
-    };
+    const { document, nodes } = popupDocument();
     chrome.runtime.sendMessage = request => popup(request.type, request);
     vm.runInNewContext(source('popup.js'), { document, chrome, clearTimeout, setTimeout: () => 0 });
     await tick();
@@ -429,12 +444,9 @@ test('Chrome 启动与闹钟同时触发时只连一次，12 秒后仍能完成�
 
 test('开着的弹窗能识别断连和自动恢复，刷新时不会重放关页指令', async () => {
   const { chrome, ports, ready, popup, alarms, tabs } = fixture(undefined, 'zh_CN');
-  const nodes = {}, requests = [];
+  const { document, nodes } = popupDocument();
+  const requests = [];
   let refresh;
-  const document = {
-    documentElement: {}, querySelectorAll: () => [],
-    getElementById(id) { return nodes[id] ??= { addEventListener(_, fn) { this.click = fn; } }; }
-  };
   chrome.runtime.sendMessage = request => { requests.push(request.type); return popup(request.type, request); };
   await ready();
   vm.runInNewContext(source('popup.js'), { document, chrome, clearTimeout() {}, setTimeout(fn) { refresh = fn; } });
@@ -458,4 +470,141 @@ test('开着的弹窗能识别断连和自动恢复，刷新时不会重放关�
   assert.equal(nodes.reconnectBtn.disabled, true);
   assert.ok(requests.every(type => ['get_connection', 'get_state'].includes(type)));
   assert.equal(tabs.length, 2);
+});
+
+test('任务名跨站复用，重名任务和同名用户分组互不混用', async () => {
+  const { ready, call, groups, get, tabs } = fixture();
+  await ready();
+  groups[0].title = '对比东京机票';
+  async function open(site, session, title = '对比东京机票') {
+    const { result } = await call('open_tab', { url: site, group_name: title, session_id: session });
+    assert.equal(result.group, title);
+    return get(result.tab_id).groupId;
+  }
+  const first = await open(url, 'one');
+  assert.notEqual(first, 9);
+  assert.equal(await open('https://second.test/prices', 'one'), first);
+  assert.notEqual(await open(url, 'two'), first);
+  assert.notEqual(await open(url, 'one', '查行李额度'), first);
+  tabs[1].groupId = first;
+  assert.notEqual(await open(url, 'one'), first);
+  assert.equal(tabs[1].groupId, first);
+});
+
+test('省略任务名只显示站点，不含账号、端口、查询词和路径，旧占位符也不会显示', async () => {
+  const { ready, call, get } = fixture();
+  await ready();
+  const first = (await call('open_tab', { url: 'https://www.example.test:443/invoice?demo=test#note' })).result;
+  assert.equal(first.group, 'example.test');
+  const next = (await call('open_tab', { url, group_name: ' AI ' })).result;
+  assert.equal(next.group, 'example.test');
+  assert.equal(get(first.tab_id).groupId, get(next.tab_id).groupId);
+  const other = (await call('open_tab', { url: 'https://shop.example.test/detail' })).result;
+  assert.equal(other.group, 'shop.example.test');
+  assert.notEqual(get(other.tab_id).groupId, get(next.tab_id).groupId);
+  const named = (await call('open_tab', { url, group_name: 'example.test' })).result;
+  assert.notEqual(get(named.tab_id).groupId, get(first.tab_id).groupId);
+  const ungrouped = (await call('open_tab', { url, grouped: false, group_name: '不分组' })).result;
+  assert.equal(ungrouped.group, '');
+  assert.equal(get(ungrouped.tab_id).groupId, -1);
+});
+
+test('用户改名再改回或共享分组后，不再复用或批量关闭', async () => {
+  const { ready, call, chrome, groups, get, popup } = fixture();
+  await ready();
+  const open = async () => (await call('open_tab', { url, group_name: '查资料', session_id: 'test' })).result.tab_id;
+  const a = await open();
+  const old = groups.find(g => g.id === get(a).groupId);
+  chrome.tabGroups.onUpdated.emit({ ...old, title: '我的资料' });
+  await tick();
+  chrome.tabGroups.onUpdated.emit({ ...old });
+  await tick();
+  const b = await open();
+  assert.notEqual(get(a).groupId, get(b).groupId);
+  const shared = groups.find(g => g.id === get(b).groupId);
+  shared.shared = true;
+  chrome.tabGroups.onUpdated.emit({ ...shared });
+  await tick();
+  await popup('close_ai_tabs', { tabIds: [a, b] });
+  assert.ok(get(a)); assert.ok(get(b));
+  assert.deepEqual((await popup()).tabIds, []);
+});
+
+test('弹窗分组按真实 ID 汇总，用户混入的标签、未分组页和网址不进展示数据', async () => {
+  const { ready, call, popup, get } = fixture();
+  await ready();
+  const open = async (session_id, grouped = true) => (await call('open_tab', {
+    url: `${url}?private`, session_id, group_name: '对比机票', grouped
+  })).result.tab_id;
+  const a = await open('first'), b = await open('first'), c = await open('second');
+  await open('third', false);
+  get(2).groupId = get(a).groupId;
+  const state = await popup();
+  assert.deepEqual(state.tabIds, [a, b, c]);
+  assert.deepEqual(state.groups, [
+    { groupId: get(a).groupId, title: '对比机票', count: 2 },
+    { groupId: get(c).groupId, title: '对比机票', count: 1 }
+  ]);
+  assert.equal((await popup('get_connection')).groups, undefined);
+});
+
+test('弹窗按纯文本显示任务名，连续开页、改名实时更新，按下时未显示的页面不参与关闭', async () => {
+  const { ready, call, chrome, get, popup, groups } = fixture(undefined, 'zh_CN');
+  const { document, nodes } = popupDocument();
+  const timers = new Map(), closes = [];
+  const title = '<b>查天气</b>';
+  const refresh = async () => {
+    const [callback] = [...timers].find(([, ms]) => ms === 100);
+    timers.delete(callback);
+    await callback();
+  };
+  const open = async session_id => {
+    const id = (await call('open_tab', { url, session_id, group_name: title })).result.tab_id;
+    chrome.storage.onChanged.emit({ [`owned:${id}`]: {} }, 'session');
+    return id;
+  };
+  chrome.runtime.sendMessage = request => {
+    if (request.type === 'close_ai_tabs') closes.push(structuredClone(request.tabIds));
+    return popup(request.type, request);
+  };
+  await ready();
+  vm.runInNewContext(source('popup.js'), {
+    document, chrome,
+    setTimeout(fn, ms) { timers.set(fn, ms); return fn; },
+    clearTimeout(fn) { timers.delete(fn); }
+  });
+  await tick();
+  assert.equal(nodes.tasks.hidden, true);
+  assert.equal(nodes.empty.hidden, false);
+  const first = await open('one');
+  await refresh();
+  assert.equal(nodes.tasks.hidden, false);
+  assert.equal(nodes.aiTabs.textContent, '1');
+  const firstLabel = nodes.taskGroups.children[0].children[0];
+  assert.equal(firstLabel.textContent, title);
+  assert.equal(firstLabel.innerHTML, undefined);
+  assert.equal(firstLabel.title, title);
+  const second = await open('one');
+  const userTab = await open('two');
+  await refresh();
+  assert.equal(nodes.aiTabs.textContent, '3');
+  assert.deepEqual(nodes.taskGroups.children.map(row => row.children[1].textContent), ['2 页', '1 页']);
+  const renamed = groups.find(group => group.id === get(userTab).groupId);
+  renamed.title = '个人收藏';
+  chrome.tabGroups.onUpdated.emit(renamed);
+  await tick();
+  await refresh();
+  assert.equal(nodes.taskGroups.children.length, 1);
+  assert.equal(nodes.aiTabs.textContent, '2');
+  nodes.closeAiBtn.pointerdown();
+  const later = await open('one');
+  await refresh();
+  assert.equal(nodes.aiTabs.textContent, '3');
+  assert.equal(closes.length, 0);
+  nodes.closeAiBtn.click();
+  await tick();
+  assert.deepEqual(closes, [[first, second]]);
+  assert.ok(get(userTab));
+  assert.ok(get(later));
+  assert.equal(nodes.aiTabs.textContent, '1');
 });

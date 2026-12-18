@@ -194,7 +194,7 @@ final class ComputerActions {
             }
             for step in steps {
                 try check()
-                if completed == 0 { WindowBadgeController.shared.showBadge(for: window) }
+                if completed == 0 { WindowBadgeController.shared.showBadge(for: window, action: "computer_actions") }
                 try Self.execute(step, window: window, check: check)
                 completed += 1
             }

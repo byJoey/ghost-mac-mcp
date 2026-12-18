@@ -6,105 +6,113 @@
   <style>
     :root {
       color-scheme: light dark;
-      --bg: #ffffff;
-      --fg: #111827;
-      --muted: #6b7280;
-      --btn-bg: #f9fafb;
-      --btn-hover: #f3f4f6;
-      --btn-border: #d1d5db;
-      --primary-bg: #111827;
-      --primary-fg: #ffffff;
+      --surface: #fff;
+      --text: #202124;
+      --secondary: #5f6368;
+      --line: #e3e5e8;
+      --button: #dadce0;
+      --hover: #f1f3f4;
+      --accent: #1967d2;
+      --warning: #b3261e;
     }
     @media (prefers-color-scheme: dark) {
       :root {
-        --bg: #18181b;
-        --fg: #f4f4f5;
-        --muted: #a1a1aa;
-        --btn-bg: #27272a;
-        --btn-hover: #3f3f46;
-        --btn-border: #3f3f46;
-        --primary-bg: #f4f4f5;
-        --primary-fg: #18181b;
+        --surface: #202124;
+        --text: #e8eaed;
+        --secondary: #bdc1c6;
+        --line: #3c4043;
+        --button: #5f6368;
+        --hover: #303134;
+        --accent: #8ab4f8;
+        --warning: #f6aea9;
       }
     }
     body {
       margin: 0;
-      padding: 14px;
-      width: 240px;
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
-      font-size: 13px;
-      color: var(--fg);
-      background: var(--bg);
+      width: 320px;
+      font: 13px/18px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: var(--text);
+      background: var(--surface);
     }
-    .header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 10px;
-    }
-    .title {
-      font-weight: 600;
-      font-size: 14px;
-    }
+    header, section { padding: 16px; }
+    .row, .task-row, .controls { display: flex; align-items: center; gap: 8px; }
+    .row, .task-row { justify-content: space-between; }
+    .identity { display: flex; gap: 9px; align-items: center; font-size: 15px; font-weight: 600; }
+    .status, .meta, .task-count, #empty { color: var(--secondary); font-size: 12px; }
+    .status, .task-count, button { white-space: nowrap; }
     .dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: #9ca3af;
       display: inline-block;
+      width: 7px;
+      height: 7px;
       margin-right: 6px;
+      border-radius: 50%;
+      background: var(--secondary);
+      vertical-align: 1px;
     }
-    .dot.on { background: #16a34a; }
+    .dot.on { background: #1e9a59; }
     .dot.paused { background: #d97706; }
-    .meta {
-      color: var(--muted);
-      font-size: 12px;
-      margin-bottom: 12px;
-      line-height: 1.5;
+    .controls { margin-top: 12px; }
+    .meta { flex: 1; min-width: 0; }
+    #last { color: var(--text); }
+    #error { font-size: 12px; color: var(--warning); overflow-wrap: anywhere; margin-top: 10px; }
+    section { border-top: 1px solid var(--line); padding-top: 13px; }
+    h2 { margin: 0; font-size: 13px; font-weight: 600; }
+    #empty { margin: 0; }
+    #taskGroups { margin: 6px 0 12px; padding: 0; max-height: 204px; overflow-y: auto; }
+    .task-row { height: 34px; gap: 10px; }
+    .task-row::before {
+      content: '';
+      width: 11px;
+      height: 9px;
+      border: 1.5px solid var(--accent);
+      border-top-width: 3px;
+      border-radius: 3px;
+      flex: none;
     }
-    .actions {
-      display: flex;
-      gap: 8px;
-    }
+    .task-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .task-count { font-variant-numeric: tabular-nums; }
     button {
-      flex: 1;
-      padding: 7px 10px;
-      border-radius: 6px;
-      border: 1px solid var(--btn-border);
-      background: var(--btn-bg);
-      color: var(--fg);
+      font: inherit;
       font-size: 12px;
       font-weight: 500;
+      color: var(--text);
+      background: transparent;
+      border: 1px solid var(--button);
+      padding: 5px 10px;
+      border-radius: 7px;
       cursor: pointer;
     }
-    #error { overflow-wrap: anywhere; margin-top: 6px; }
-    button:disabled { opacity: 0.55; cursor: default; }
-    button:hover { background: var(--btn-hover); }
-    button.primary {
-      background: var(--primary-bg);
-      color: var(--primary-fg);
-      border-color: var(--primary-bg);
-    }
+    button:disabled { opacity: .6; cursor: default; }
+    button:enabled:hover { background: var(--hover); }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    #closeAiBtn { width: 100%; padding: 7px; color: var(--warning); }
+    [hidden] { display: none; }
   </style>
 </head>
 <body>
-  <div class="header">
-    <div class="title" data-i18n="extensionName">GhostMac Bridge</div>
-    <div><span id="dot" class="dot"></span><span id="status" data-i18n="disconnected">Disconnected</span></div>
-  </div>
-  <div class="meta">
-    <div><span data-i18n="host">Host:</span> com.ghostmac.bridge</div>
-    <div><span data-i18n="lastAction">Last action:</span> <span id="last" data-i18n="noAction">None</span></div>
-    <div><span data-i18n="groupedTabs">Grouped GhostMac tabs:</span> <span id="aiTabs">0</span></div>
+  <header>
+    <div class="row">
+      <div class="identity"><img src="icons/icon48.png" width="26" height="26" alt=""><span data-i18n="extensionName">GhostMac Bridge</span></div>
+      <div class="status" title="com.ghostmac.bridge"><span id="dot" class="dot"></span><span id="status" data-i18n="disconnected">Disconnected</span></div>
+    </div>
+    <div class="controls">
+      <div class="meta"><span data-i18n="lastAction">Last action:</span> <span id="last" data-i18n="noAction">None</span></div>
+      <button id="pauseBtn" data-i18n="pause" disabled>Pause</button>
+      <button id="reconnectBtn" data-i18n="reconnect" hidden>Reconnect</button>
+    </div>
     <div id="error" role="status" hidden></div>
-  </div>
-  <div class="actions">
-    <button id="pauseBtn" data-i18n="pause" class="primary" disabled>Pause</button>
-    <button id="reconnectBtn" data-i18n="reconnect">Reconnect</button>
-  </div>
-  <div class="actions" style="margin-top: 8px;">
-    <button id="closeAiBtn" data-i18n="closeGroupedTabs" disabled>Close grouped GhostMac tabs</button>
-  </div>
+  </header>
+  <section>
+    <p id="empty" data-i18n="noGroups">No grouped GhostMac tabs</p>
+    <div id="tasks" hidden>
+      <div class="row">
+        <h2 id="taskHeading" data-i18n="groupedTabs">Task groups</h2>
+        <div class="task-count"><span id="aiTabs">0</span> <span id="tabUnit"></span></div>
+      </div>
+      <ul id="taskGroups" aria-labelledby="taskHeading"></ul>
+      <button id="closeAiBtn" data-i18n="closeGroupedTabs" disabled>Close all listed GhostMac tabs</button>
+    </div>
+  </section>
   <script src="popup.js"></script>
 </body>
 </html>

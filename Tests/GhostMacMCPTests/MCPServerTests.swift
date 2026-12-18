@@ -44,10 +44,10 @@ struct MCPServerTests {
         let results = try replies.map { try #require($0["result"] as? Object) }
         #expect(results[0]["protocolVersion"] as? String == "2024-11-05")
         #expect(results[1]["protocolVersion"] as? String == "2025-11-25")
-        #expect((results[1]["serverInfo"] as? Object)?["version"] as? String == "0.3.2")
+        #expect((results[1]["serverInfo"] as? Object)?["version"] as? String == "1.0.0")
         #expect(replies[2]["id"] as? String == "list")
         let tools = try #require(results[2]["tools"] as? [Object])
-        #expect(Set(tools.compactMap { $0["name"] as? String }).count == 22)
+        #expect(Set(tools.compactMap { $0["name"] as? String }).count == 23)
         #expect(tools.last?["name"] as? String == "computer_actions")
         for tool in tools.dropLast() {
             let schema = try #require(tool["inputSchema"] as? Object)
@@ -76,7 +76,7 @@ struct MCPServerTests {
         }
         func protocolData(chinese: Bool) throws -> Data {
             let tools = MCPServer.toolDefinitions(chinese: chinese)
-            #expect(tools.count == 22)
+            #expect(tools.count == 23)
             let schemas = try tools.map { try inspect($0, chinese: chinese, expectsDescription: true) }
             return try JSONSerialization.data(withJSONObject: schemas, options: [.sortedKeys])
         }

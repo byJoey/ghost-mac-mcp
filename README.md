@@ -1,46 +1,131 @@
-# ghost-mac-mcp
+# GhostMac
 
 简体中文 · [English](README.en.md)
 
-GhostMac 让 AI 在 Mac 上操作指定窗口。你可以继续用鼠标，让它在后台填写表单、点菜单，做完再截一张图检查结果。要操作 Chrome 标签页，可以加装配套扩展，不用开远程调试端口。
+[下载 Mac 版](https://github.com/byJoey/ghost-mac-mcp/releases/latest/download/ghost-mac-mcp-macos-arm64.tar.gz) · [安装 Chrome 扩展](#安装-chrome-扩展)
 
-**从 0.2.x 升级**：先移除旧的 GhostMac Bridge 扩展。新版已停用 WebSocket，按下面的「连接 Chrome」安装本机服务和新扩展。更新程序后，重启使用 GhostMac 的 MCP 客户端。
+你在 Mac 上写东西，AI 在另一个窗口填表。GhostMac 通过 MCP 把点击、输入和滚动送到指定窗口，默认不移动你的鼠标。想把工作窗口挪出视线，可以给它开一块虚拟副屏。
+
+下面是 GhostMac 在副屏的测试窗口里输入行程清单时的画面。右上角会显示它正在做什么。
+
+![GhostMac 在副屏的文本窗口中输入东京行程，右上角显示输入文字](docs/images/note-zh.png)
 
 ## 让 AI 帮你安装
 
-把这段话发给能在本机执行命令的 AI：
+适用于 **Apple 芯片的 Mac，macOS 14 或更高版本**。把下面这段话发给能在本机执行命令的 AI：
 
 ```text
-把 https://github.com/byJoey/ghost-mac-mcp.git 克隆到 ~/ghost-mac-mcp，进入目录执行 swift build -c release。把编译出的 .build/release/ghost-mac-mcp 的绝对路径写进我的 MCP 客户端，服务名用 ghost-mac，保留其他配置。启动后调用 check_permissions，告诉我还缺什么权限。如果我要控制 Chrome，再用同一份程序执行 --install-chrome-host，把 chrome-extension 目录的完整路径发给我。
+请给我的 MCP 客户端安装 GhostMac。先确认这台 Mac 是 Apple 芯片，系统为 macOS 14 或更高版本。
+从 https://github.com/byJoey/ghost-mac-mcp/releases/latest 下载正式发行包 ghost-mac-mcp-macos-arm64.tar.gz 和同名 .sha256 校验文件。不要下载源码，不要编译。校验 SHA-256 一致后再解压到 ~/Applications/GhostMac，已有安装先备份。
+把解压出的 ghost-mac-mcp 的绝对路径写入客户端，服务名用 ghost-mac，保留其他 MCP 配置。启动后调用 check_permissions，告诉我还缺哪些权限。
+如果我要操作 Chrome，请用同一份程序执行 --install-chrome-host，给我 chrome-extension 文件夹的绝对路径，按 README 带我在 Chrome 里手动加载。等我加载好，再检查 chrome_extension_connected。
 ```
 
-## 手动安装
+已经让 AI 装好主程序？只操作桌面的话，到这里就可以用了。要操作浏览器，接着看[安装 Chrome 扩展](#安装-chrome-扩展)。
 
-需要 macOS 14 或更高版本。Apple 芯片的 Mac 可以直接下载 [最新发行包](https://github.com/byJoey/ghost-mac-mcp/releases/latest) 里的 `ghost-mac-mcp-macos-arm64.tar.gz`。解压到一个固定目录，里面有主程序 `ghost-mac-mcp`、`chrome-extension` 和中英文说明。
+## 自己安装
 
-自己编译的话，先安装带 Swift 6 的 Xcode 或 Command Line Tools，然后执行：
+1. 从 [GitHub Releases](https://github.com/byJoey/ghost-mac-mcp/releases/latest) 下载 `ghost-mac-mcp-macos-arm64.tar.gz` 和 `ghost-mac-mcp-macos-arm64.tar.gz.sha256`。不要选 `Source code`。
+2. 假设两个文件都在「下载」文件夹，首次安装在终端执行下面的命令。校验失败就停，不会解压。已有 `GhostMac` 目录时，先按[升级说明](#更新和卸载)备份。
 
 ```bash
-git clone https://github.com/byJoey/ghost-mac-mcp.git
-cd ghost-mac-mcp
-swift build -c release
+cd "$HOME/Downloads" &&
+shasum -a 256 -c ghost-mac-mcp-macos-arm64.tar.gz.sha256 &&
+mkdir -p "$HOME/Applications" &&
+mkdir "$HOME/Applications/GhostMac" &&
+tar -xzf ghost-mac-mcp-macos-arm64.tar.gz -C "$HOME/Applications/GhostMac" &&
+printf '%s\n' "$HOME/Applications/GhostMac/ghost-mac-mcp"
 ```
 
-把下面的 `ghost-mac` 加到客户端的 `mcpServers` 里。`command` 要填程序的**绝对路径**。用发行包就指向解压出来的程序，用源码编译就指向 `.build/release/ghost-mac-mcp`。
+3. 复制终端最后输出的路径，替换下面的 `command`。如果已有 `mcpServers`，只添加里面的 `ghost-mac`。
 
 ```json
 {
   "mcpServers": {
     "ghost-mac": {
-      "command": "/Users/你的用户名/ghost-mac-mcp/.build/release/ghost-mac-mcp"
+      "command": "/Users/你的用户名/Applications/GhostMac/ghost-mac-mcp"
     }
   }
 }
 ```
 
-重启客户端，调用 `check_permissions`。桌面操作需要「辅助功能」，截图需要「屏幕与系统录音」。打开「系统设置」里的「隐私与安全性」，给启动 GhostMac 的客户端或终端授权。只给你信任的客户端接入桌面控制。
+4. 重启 MCP 客户端，调用 `check_permissions`。打开「系统设置」里的「隐私与安全性」，给启动 GhostMac 的客户端或终端授予所需权限。桌面操作用「辅助功能」，截图用「屏幕与系统录音」。
 
-菜单栏、工具说明和报错默认跟随 macOS 的首选语言。要单独指定中文，在 `command` 同级加上 `"env": {"GHOSTMAC_LANG": "zh"}`，英文用 `en`。Chrome 扩展跟随浏览器的界面语言，支持简体中文、繁体中文和英文。切换语言不用改工具名和参数名。
+菜单栏、23 个工具的说明和报错跟随 macOS 首选语言。要指定中文，在 `command` 同级加上 `"env": {"GHOSTMAC_LANG": "zh"}`，英文用 `en`。Chrome 扩展跟随浏览器语言，支持简体中文、繁体中文和英文。
+
+## 安装 Chrome 扩展
+
+扩展已经放在发行包里，不用去商店搜索。需要 Google Chrome 120 或更高版本。只在你想让 MCP 客户端访问的 Chrome 用户配置里安装，一次连接一个配置。
+
+### 1. 注册本机服务
+
+如果 AI 已经执行过这一步，直接看下一步。手动安装请在终端执行：
+
+```bash
+"$HOME/Applications/GhostMac/ghost-mac-mcp" --install-chrome-host
+```
+
+看到「已安装」和一个以 `com.ghostmac.bridge.json` 结尾的路径，就可以去 Chrome 了。**这个 JSON 文件不是下一步要选的扩展目录。**
+
+### 2. 开启开发者模式
+
+把 `chrome://extensions` 粘贴到 Chrome 地址栏，按回车。打开右上角的「开发者模式」，再点左上角的「加载未打包的扩展程序」。有些版本叫「加载已解压的扩展程序」。
+
+![Chrome 扩展程序页右上角的开发者模式和左上角的加载按钮](docs/images/install-zh.png)
+
+### 3. 选中 chrome-extension 文件夹
+
+在文件选择窗口按 `Command + Shift + G`，粘贴下面的路径，按回车，再点「选择」。如果你安装在别处，粘贴 AI 给出的实际路径。
+
+```text
+~/Applications/GhostMac/chrome-extension
+```
+
+选的是**包含 `manifest.json` 的整个文件夹**。不要选压缩包、上一级 `GhostMac` 目录或单个文件。安装成功后，扩展列表里会多出「GhostMac 桥接器」卡片。不要把这个文件夹移走。
+
+### 4. 确认已连接
+
+点 Chrome 工具栏上的拼图图标，打开「GhostMac 桥接器」。右上角应显示绿色的「已连接」。下方暂无任务是正常的。
+
+<p>
+  <img src="docs/images/card-zh.png" width="384" alt="扩展程序列表中的 GhostMac 桥接器 1.0.0，开关已打开">
+  <img src="docs/images/connected-zh.png" width="288" alt="GhostMac 桥接器已连接，尚未创建任务">
+</p>
+
+让 AI 试一次：
+
+```text
+用 GhostMac 的 chrome_name_session 给本次任务取名“检查扩展”，再用 chrome_open_tab 在后台打开 https://example.com/。用返回的 tab_id 读取页面标题，不要切换我正在看的标签页。
+```
+
+应该能读到 `Example Domain`，Chrome 里会多出「检查扩展」这一组。也可以调用 `check_permissions`，确认 `chrome_extension_connected` 是 `true`。
+
+**连不上时**，先等 30 秒，再点「重新连接」。如果还没连上，确认第 1 步运行的程序和 MCP 客户端的 `command` 指向同一份文件，然后在 `chrome://extensions` 点 GhostMac 卡片上的重新加载按钮。分别编译的程序即使版本号相同，签名哈希也可能不同。
+
+## Chrome 怎样分组
+
+接上 Chrome 后，你可以让它分头查机票、酒店和机场交通。下面是用六张测试页实测的扩展弹窗。三个任务各有自己的标签组，点「暂停操控」就能拦住后续写入。
+
+<p>
+  <img src="docs/images/tasks-zh.png" width="320" alt="GhostMac 已连接，机票、酒店和机场交通分成三组，共六页">
+  <img src="docs/images/paused-zh.png" width="320" alt="深色模式下已暂停操控，可点恢复操控">
+</p>
+
+每个新任务开始前，先调用 `chrome_name_session`，用简短的 `name` 说明在做什么。同一任务在同一窗口里打开多个网站，会共用一组。另起任务时再调用一次，即使名字相同也不会合并。对已有标签页执行读取或填表，不会改变它的分组。
+
+- `chrome_open_tab` 默认在后台开页。`group_name` 可以单独指定这一页的组名。没给任务名和组名时用网站域名，不显示网址路径、搜索词或网页正文。
+- 不需要分组时传 `grouped: false`。用空参数 `{}` 调用 `chrome_name_session` 可以恢复按站点分组。
+- 弹窗底部的关闭按钮只清理其中列出的 GhostMac 标签页。你自己开的页、已经固定或移出原组的页会留下。手动改名的组也不再归 GhostMac 清理。
+
+扩展能查看当前 Chrome 配置中的标签页标题和网址，不限于任务组。对允许访问的 HTTP 和 HTTPS 网页，它还能读取页面内容、点击和填表。结果通过 Chrome 原生通信交给本机 MCP 客户端，客户端可能把内容发给你选用的模型服务。只接入你信任的客户端。
+
+点击、填表、执行脚本或关页时，要传入 `chrome_list_tabs` 返回的 `tab_id`。`chrome_eval` 默认关闭，可通过 `GHOSTMAC_ALLOW_EVAL=1` 启用。网站自身的内容安全策略仍可能禁止执行脚本。
+
+## 更新和卸载
+
+- 更新前，先把虚拟副屏上的窗口移回原处，退出使用 GhostMac 的 MCP 客户端，停用扩展，备份旧目录。把新发行包解压在原路径，再注册本机服务、重新加载扩展并启动客户端。从 0.2.x 升级时请移除旧扩展，按上面的步骤重新加载。
+- 只想停止浏览器访问，在 `chrome://extensions` 停用扩展。暂停操控只拦写入，仍允许读取。
+- 卸载时，先移除扩展，再运行 `"$HOME/Applications/GhostMac/ghost-mac-mcp" --uninstall-chrome-host`，移除客户端里的 `ghost-mac` 配置，最后删除安装目录。
 
 ## 放到虚拟副屏上操作
 
@@ -85,24 +170,6 @@ swift build -c release
 
 只有最近一张截图的 ID 可用，120 秒后过期，开始执行时就会用掉。重新截图、调用其他写入工具或暂停操控都会让旧 ID 失效。每一步都会核对窗口归属、位置和大小，但同一个窗口里的页面可能已经变了。遇到跳转或确认付款等操作，分开执行，先看新画面再继续。
 
-## 连接 Chrome
-
-需要 Google Chrome 120 或更高版本。扩展可以读取和修改安装它的用户配置里的 HTTP 和 HTTPS 页面。一次只能连接一个 Chrome 用户配置。
-
-1. 在解压目录运行 `./ghost-mac-mcp --install-chrome-host`。如果是源码编译，在仓库里运行 `.build/release/ghost-mac-mcp --install-chrome-host`。
-2. 打开 `chrome://extensions`，开启右上角的「开发者模式」，点「加载已解压的扩展程序」，选择同一版本的 `chrome-extension` 目录。
-3. 点开「GhostMac 桥接器」。看到「已连接」后，调用 `check_permissions`，核对 `chrome_extension_connected` 是否为 `true`。
-
-Chrome 会启动本机服务。服务检查 Chrome 的签名和扩展来源，再通过当前用户的 Unix 套接字与 MCP 客户端通信，双方核对用户 ID 和程序签名哈希。能以你的身份运行同一份程序的本地进程也能调用这些工具。
-
-首次启动时，扩展最多等 30 秒。连接断开后会自动重试，也可以点「重新连接」。重连只恢复通信，不会重发之前的点击、填表或关页指令。
-
-如果更新后连不上，先检查各客户端和 Chrome 本机服务是不是用的**同一份可执行文件**。即使版本号一样，分别编译的两份程序也可能无法互认。路径变了就重新执行安装命令，再重新加载扩展。卸载时先移除扩展，再用同一份程序运行 `--uninstall-chrome-host`。
-
-`chrome_open_tab` 默认在后台打开网页，放进名为 `AI` 的标签组。传 `grouped: false` 可以不分组。弹窗里的「关闭这些标签页」只关闭本次浏览器会话中由 GhostMac 新建、仍在原组且没有固定的标签页。你自己开的标签页，即使用 GhostMac 改过内容，也不会因为组名相同被一起关掉。
-
-点击、填表、执行脚本或关页时，都要明确传入 `chrome_list_tabs` 返回的 `tab_id`。`chrome_eval` 默认关闭，需要时给 MCP 服务设置 `GHOSTMAC_ALLOW_EVAL=1`。网页自身的内容安全策略也可能禁止执行脚本。
-
 ## 工具速查
 
 | 工具 | 用途 |
@@ -113,7 +180,7 @@ Chrome 会启动本机服务。服务检查 Chrome 的签名和扩展来源，�
 | `type_text`、`press_key` | 向应用或指定进程输入文字、发送快捷键。同一进程有多个窗口时要给 `window_id` |
 | `get_ui_elements`、`ax_press`、`ax_set_value`、`click_menu` | 读取辅助功能控件、点击、填写文本框，或按完整菜单路径操作 |
 | `virtual_display_create`、`move_window`、`virtual_display_destroy` | 创建虚拟副屏、移动窗口、关闭副屏 |
-| `chrome_list_tabs`、`chrome_open_tab`、`chrome_close_tab` | 列出、打开和关闭 Chrome 标签页 |
+| `chrome_name_session`、`chrome_list_tabs`、`chrome_open_tab`、`chrome_close_tab` | 命名任务，列出、打开和关闭 Chrome 标签页 |
 | `chrome_read_page`、`chrome_click`、`chrome_fill`、`chrome_eval` | 读取网页、按唯一选择器或准确文字点击、填表、执行脚本 |
 
 `click_window` 默认的 `auto` 模式向原生应用定向发送事件。对 Electron 和 Chromium 应用，它会尝试一次辅助功能点击，失败不会改用物理鼠标。只有明确指定 `delivery: "hid"` 才会短暂移动鼠标，此时目标窗口必须在最前面，落点不能被遮住。`computer_actions` 不使用 HID，也不支持在 Chromium 窗口里拖拽或双击。
@@ -125,6 +192,8 @@ Chrome 会启动本机服务。服务检查 Chrome 的签名和扩展来源，�
 服务通过标准输入逐行读取 JSON，单条上限 1 MiB。最多同时接收 16 个未完成的工具调用，按顺序执行。可以用 `notifications/cancelled` 取消还在排队的请求。关闭标准输入后，服务处理完已接收的请求再退出。
 
 ## 测试与限制
+
+以下命令供开发者在源码仓库运行，安装发行包无需执行。
 
 ```bash
 Scripts/test-swift.sh

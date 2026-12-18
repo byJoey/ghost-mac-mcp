@@ -118,7 +118,7 @@ struct ControlTests {
         let id = String(SHA256.hash(data: bytes).prefix(16).flatMap { [alphabet[Int($0 >> 4)], alphabet[Int($0 & 15)]] })
         let file = ChromeBridge.manifest(executable: URL(fileURLWithPath: "/example"))
         #expect(file["allowed_origins"] as? [String] == ["chrome-extension://\(id)/"])
-        #expect(manifest["version"] as? String == "0.3.2")
+        #expect(manifest["version"] as? String == "1.0.0")
         #expect(!ChromeBridge.trustedChrome())
     }
 

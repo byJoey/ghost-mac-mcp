@@ -17,6 +17,7 @@ extension MCPToolResult {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var server: MCPServer?
     private let computer = ComputerActions()
+    private var chromeTask = ChromeTask()
     private let reads: Set<String> = ["check_permissions", "list_windows", "screenshot_window", "get_ui_elements", "chrome_list_tabs", "chrome_read_page"]
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -60,7 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             StatusBarController.shared.beginActivity(app: win.appName, action: name)
             defer { StatusBarController.shared.endActivity() }
-            if name != "move_window" { WindowBadgeController.shared.showBadge(for: win) }
+            if name != "move_window" { WindowBadgeController.shared.showBadge(for: win, action: name) }
             if name == "screenshot_window" {
                 return computer.screenshot(win, maxDimension: args["max_dimension"] as? Int ?? 1440)
             }
@@ -93,7 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard windows.count == 1, let window = windows.first else {
                     return .failure(L10n.text("Specify a unique window_id belonging to the target process.", "请指定该进程下的一个 window_id。"))
                 }
-                WindowBadgeController.shared.showBadge(for: window)
+                WindowBadgeController.shared.showBadge(for: window, action: name)
                 if let text = args["text"] as? String {
                     return .from(GhostInput.typeText(pid: pid, appName: appName, text: text, windowId: window.windowId))
                 }
@@ -107,7 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                                         maxElements: args["max_elements"] as? Int ?? 80)
                 return .json(["app": appName, "pid": Int(pid), "count": elements.count, "elements": elements])
             }
-            WindowBadgeController.shared.showBadge(forApp: appName)
+            WindowBadgeController.shared.showBadge(forApp: appName, action: name)
             if let path = args["path"] as? String { return .from(GhostInput.clickMenu(pid: pid, appName: appName, path: path)) }
             if let value = args["value"] as? String {
                 return .from(GhostInput.axSetValue(pid: pid, appName: appName, title: title, roleFilter: role, value: value))
@@ -120,11 +121,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "virtual_display_destroy":
             let result = VirtualDisplayManager.shared.destroy()
             return .json(result, isError: result["error"] != nil)
+        case "chrome_name_session":
+            let title = (args["name"] as? String).flatMap(ChromeTask.title)
+            chromeTask.start(title)
+            return .json(["group_name": title ?? "", "grouped_by_site": title == nil])
         case "chrome_list_tabs", "chrome_read_page", "chrome_open_tab", "chrome_close_tab", "chrome_click", "chrome_fill", "chrome_eval":
             StatusBarController.shared.beginActivity(app: "Chrome", action: name)
             defer { StatusBarController.shared.endActivity() }
-            if name != "chrome_list_tabs" { WindowBadgeController.shared.showBadge(forApp: "Google Chrome") }
-            return .from(ChromeBridge.call(action: String(name.dropFirst("chrome_".count)), params: args))
+            if name != "chrome_list_tabs" { WindowBadgeController.shared.showBadge(forApp: "Google Chrome", action: name) }
+            let params = name == "chrome_open_tab" ? chromeTask.opening(args) : args
+            return .from(ChromeBridge.call(action: String(name.dropFirst("chrome_".count)), params: params))
         default:
             return .failure(L10n.text("Unknown tool: \(name)", "未知工具：\(name)"))
         }

@@ -2,14 +2,58 @@ import Foundation
 import AppKit
 import QuartzCore
 
+enum WindowBadge {
+    static let height: CGFloat = 24
+
+    private static let english = [
+        "check_permissions": "Permissions", "list_windows": "List windows", "screenshot_window": "Capture",
+        "computer_actions": "Run actions", "click_window": "Click", "scroll_window": "Scroll",
+        "type_text": "Type", "press_key": "Press key", "get_ui_elements": "Inspect",
+        "ax_press": "Press control", "ax_set_value": "Fill field", "click_menu": "Select menu",
+        "virtual_display_create": "Add display", "virtual_display_destroy": "Remove display", "move_window": "Move window",
+        "chrome_name_session": "Name task", "chrome_list_tabs": "List tabs", "chrome_open_tab": "Open tab", "chrome_close_tab": "Close tab",
+        "chrome_read_page": "Read page", "chrome_click": "Click", "chrome_fill": "Fill form", "chrome_eval": "Run script"
+    ]
+
+    // 只展示动作，不把输入内容、网址或控件标题带到屏幕上。
+    static func title(for action: String, chinese: Bool = L10n.chinese) -> String {
+        guard chinese else { return english[action] ?? "Working" }
+        switch action {
+        case "chrome_click": return "点击控件"
+        case "chrome_fill": return "填写表单"
+        case "chrome_eval": return "执行脚本"
+        default: return L10n.actionNames[action] ?? "操作中"
+        }
+    }
+
+    static func frame(in bounds: CGRect, preferredWidth: CGFloat, primaryHeight: CGFloat) -> CGRect {
+        // 窗口坐标从左上角开始，AppKit 的原点则在主屏左下角。
+        let width = min(max(60, ceil(preferredWidth)), max(0, bounds.width - 16))
+        return CGRect(x: bounds.maxX - width - 12, y: primaryHeight - bounds.minY - 8 - height,
+                      width: width, height: height)
+    }
+}
+
 private final class WindowBadgeView: NSView {
-    static let badgeWidth: CGFloat = 60
-    static let badgeHeight: CGFloat = 24
+    private static let labelX: CGFloat = 36
+    private static let trailingInset: CGFloat = 8
 
     private let bgView = NSVisualEffectView()
     private let dotLayer = CALayer()
     private let iconView = NSImageView()
-    private let label = NSTextField(labelWithString: "AI")
+    private let label = NSTextField(labelWithString: "")
+
+    func setTitle(_ title: String) -> CGFloat {
+        label.stringValue = title
+        return Self.labelX + ceil(label.intrinsicContentSize.width) + Self.trailingInset + 4
+    }
+
+    // NSVisualEffectView 首次挂到面板后会重新布局，不能沿用 60 点初始宽度算出的文本框。
+    override func layout() {
+        super.layout()
+        bgView.frame = bounds
+        label.frame = NSRect(x: Self.labelX, y: 5, width: max(0, bounds.width - Self.labelX - Self.trailingInset), height: 14)
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -45,7 +89,6 @@ private final class WindowBadgeView: NSView {
         bgView.layer?.borderWidth = 0.75
         addSubview(bgView)
 
-        // Subtle breathing indicator dot
         dotLayer.frame = CGRect(x: 9, y: 9, width: 6, height: 6)
         dotLayer.cornerRadius = 3
         bgView.layer?.addSublayer(dotLayer)
@@ -58,9 +101,8 @@ private final class WindowBadgeView: NSView {
         pulse.repeatCount = .infinity
         dotLayer.add(pulse, forKey: "pulse")
 
-        // Crisp SF Symbol icon
         iconView.frame = NSRect(x: 19, y: 5, width: 14, height: 14)
-        if let img = NSImage(systemSymbolName: "cursorarrow.rays", accessibilityDescription: L10n.text("AI Active", "AI 正在操作")) {
+        if let img = NSImage(systemSymbolName: "cursorarrow.rays", accessibilityDescription: nil) {
             let cfg = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
             let configured = img.withSymbolConfiguration(cfg) ?? img
             configured.isTemplate = true
@@ -68,9 +110,9 @@ private final class WindowBadgeView: NSView {
         }
         bgView.addSubview(iconView)
 
-        // Minimal "AI" tag
         label.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
-        label.frame = NSRect(x: 36, y: 5, width: 18, height: 14)
+        label.maximumNumberOfLines = 1
+        label.lineBreakMode = .byTruncatingTail
         bgView.addSubview(label)
     }
 
@@ -92,25 +134,28 @@ final class WindowBadgeController {
 
     private struct BadgeEntry {
         let token: UUID
+        let pid: pid_t
         let panel: NSPanel
+        let view: WindowBadgeView
+        let preferredWidth: CGFloat
         var hideWork: DispatchWorkItem?
     }
 
     private var entries: [CGWindowID: BadgeEntry] = [:]
     private var trackTimer: Timer?
 
-    func showBadge(for window: WindowInfo) {
+    func showBadge(for window: WindowInfo, action: String) {
         guard StatusBarController.shared.showWindowBadge else { return }
         DispatchQueue.main.async { [weak self] in
             guard StatusBarController.shared.showWindowBadge else { return }
-            self?.presentBadge(windowId: window.windowId, bounds: window.bounds)
+            self?.presentBadge(for: window, title: WindowBadge.title(for: action))
         }
     }
 
-    func showBadge(forApp appName: String) {
+    func showBadge(forApp appName: String, action: String) {
         guard StatusBarController.shared.showWindowBadge else { return }
         if let win = WindowCapture.resolveWindow(windowId: nil, app: appName) {
-            showBadge(for: win)
+            showBadge(for: win, action: action)
         }
     }
 
@@ -127,21 +172,18 @@ final class WindowBadgeController {
         }
     }
 
-    private func badgeFrame(forWindowBounds bounds: CGRect) -> NSRect {
-        let primaryHeight = NSScreen.screens.first?.frame.height ?? 1080
-        let w = WindowBadgeView.badgeWidth
-        let h = WindowBadgeView.badgeHeight
-        // Place neatly at top-right inside the target window's titlebar area
-        let cgX = bounds.maxX - w - 12
-        let cgY = bounds.minY + 8
-        let nsY = primaryHeight - (cgY + h)
-        return NSRect(x: cgX, y: nsY, width: w, height: h)
+    private func badgeFrame(forWindowBounds bounds: CGRect, preferredWidth: CGFloat) -> NSRect {
+        WindowBadge.frame(in: bounds, preferredWidth: preferredWidth, primaryHeight: NSScreen.screens.first?.frame.height ?? 1080)
     }
 
-    private func presentBadge(windowId: CGWindowID, bounds: CGRect) {
-        let frame = badgeFrame(forWindowBounds: bounds)
+    private func presentBadge(for window: WindowInfo, title: String) {
+        let windowId = window.windowId
+        let existing = entries[windowId]
+        let view = existing?.view ?? WindowBadgeView(frame: NSRect(x: 0, y: 0, width: 60, height: WindowBadge.height))
+        let width = view.setTitle(title)
+        let frame = badgeFrame(forWindowBounds: window.bounds, preferredWidth: width)
         let panel: NSPanel
-        if let existing = entries[windowId] {
+        if let existing {
             existing.hideWork?.cancel()
             panel = existing.panel
             panel.setFrame(frame, display: true)
@@ -164,7 +206,8 @@ final class WindowBadgeController {
             p.level = .floating
             p.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
             p.alphaValue = 0
-            p.contentView = WindowBadgeView(frame: NSRect(x: 0, y: 0, width: frame.width, height: frame.height))
+            view.setFrameSize(frame.size)
+            p.contentView = view
             p.orderFrontRegardless()
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.16
@@ -173,6 +216,8 @@ final class WindowBadgeController {
             panel = p
         }
 
+        view.needsLayout = true
+        view.layoutSubtreeIfNeeded()
         let token = UUID()
         let hideWork = DispatchWorkItem { [weak self] in
             guard let self = self, let entry = self.entries[windowId], entry.token == token else { return }
@@ -189,7 +234,8 @@ final class WindowBadgeController {
                 }
             })
         }
-        entries[windowId] = BadgeEntry(token: token, panel: panel, hideWork: hideWork)
+        entries[windowId] = BadgeEntry(token: token, pid: window.pid, panel: panel, view: view,
+                                      preferredWidth: width, hideWork: hideWork)
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: hideWork)
 
         ensureTrackTimer()
@@ -212,11 +258,10 @@ final class WindowBadgeController {
         let byId = Dictionary(uniqueKeysWithValues: allWindows.map { ($0.windowId, $0) })
 
         for (wid, entry) in entries {
-            if let win = byId[wid] {
-                let targetFrame = badgeFrame(forWindowBounds: win.bounds)
-                if abs(entry.panel.frame.origin.x - targetFrame.origin.x) > 1 ||
-                   abs(entry.panel.frame.origin.y - targetFrame.origin.y) > 1 {
-                    entry.panel.setFrame(targetFrame, display: false)
+            if let win = byId[wid], win.pid == entry.pid {
+                let targetFrame = badgeFrame(forWindowBounds: win.bounds, preferredWidth: entry.preferredWidth)
+                if entry.panel.frame != targetFrame {
+                    entry.panel.setFrame(targetFrame, display: entry.panel.frame.size != targetFrame.size)
                 }
             } else {
                 entry.hideWork?.cancel()

@@ -23,7 +23,7 @@ const initialized = chrome.storage.local.get('paused').then(data => {
 });
 
 function refreshBadge(active = false) {
-  const text = paused ? t('badgeOff') : !connected ? '' : active ? 'AI' : t('badgeOn');
+  const text = paused ? t('badgeOff') : !connected ? '' : active ? t(`badge_${lastAction}`) : t('badgeOn');
   chrome.action.setBadgeText({ text });
   chrome.action.setBadgeBackgroundColor({ color: paused ? '#6b7280' : active ? '#2563eb' : '#16a34a' });
 }
@@ -144,33 +144,55 @@ function checkURL(value) {
 
 const ownerKey = id => `owned:${id}`;
 
-// 归属只在当前浏览器会话内有效。分组标题相同、由用户手动拖入的标签都不算。
+// 名称仅用于显示。任务 ID、窗口和标签归属共同决定是否能复用分组。
+function taskGroup(params) {
+  const name = typeof params.group_name === 'string' ? params.group_name.trim().replace(/\s+/gu, ' ') : '';
+  const named = name && !/^ai$/i.test(name);
+  // 不从页面正文、路径和搜索词提取组名，避免在标签栏里暴露输入内容。
+  const host = new URL(params.url).hostname.replace(/^www\.(?=.)/i, '');
+  const session = typeof params.session_id === 'string' && params.session_id ? params.session_id : 'legacy';
+  return { title: named ? name : host, session, source: named ? 'task' : 'site' };
+}
+
 async function ownedTabs() {
   const [records, tabs, groups] = await Promise.all([
     chrome.storage.session.get(null), chrome.tabs.query({}), chrome.tabGroups.query({})
   ]);
-  const titles = new Map(groups.map(group => [group.id, group.title]));
-  return tabs.filter(tab => {
+  const byId = new Map(groups.map(group => [group.id, group]));
+  const owned = [];
+  const mixed = new Set();
+  for (const tab of tabs) {
+    if (tab.groupId === -1) continue;
     const record = records[ownerKey(tab.id)];
-    return record && !tab.pinned && record.windowId === tab.windowId &&
-      record.groupId === tab.groupId && record.title === titles.get(tab.groupId);
-  }).map(tab => ({ id: tab.id, windowId: tab.windowId, groupId: tab.groupId, groupTitle: titles.get(tab.groupId) }));
+    const group = byId.get(tab.groupId);
+    if (!record || !group || group.shared || tab.pinned || record.windowId !== tab.windowId ||
+        record.groupId !== tab.groupId || record.title !== group.title) {
+      mixed.add(tab.groupId);
+      continue;
+    }
+    owned.push({ id: tab.id, ...record });
+  }
+  // 用户拖入自己的标签后不再往该组追加，原有归属仍只精确到各个标签。
+  return owned.map(tab => ({ ...tab, reusable: !mixed.has(tab.groupId) }));
 }
 
-async function groupNewTab(created, title, guard) {
+async function groupNewTab(created, task, guard) {
   const owned = await ownedTabs();
   const tab = await chrome.tabs.get(created.id);
   if (tab.pinned || tab.groupId !== -1 || tab.windowId !== created.windowId) return false;
-  const existing = owned.find(t => t.windowId === tab.windowId && t.groupTitle === title);
+  const existing = owned.find(t => t.reusable && t.windowId === tab.windowId &&
+    t.session === task.session && t.title === task.title && t.source === task.source);
   const options = { tabIds: [tab.id] };
   if (existing) options.groupId = existing.groupId;
   guard();
   const groupId = await chrome.tabs.group(options);
   if (!existing) {
     guard();
-    await chrome.tabGroups.update(groupId, { title, color: 'blue', collapsed: false });
+    await chrome.tabGroups.update(groupId, { title: task.title, color: 'blue', collapsed: false });
   }
-  await chrome.storage.session.set({ [ownerKey(tab.id)]: { groupId, windowId: tab.windowId, title } });
+  const group = await chrome.tabGroups.get(groupId);
+  if (group.shared || group.title !== task.title || group.windowId !== tab.windowId) return false;
+  await chrome.storage.session.set({ [ownerKey(tab.id)]: { groupId, windowId: tab.windowId, ...task } });
   return true;
 }
 
@@ -182,6 +204,8 @@ async function closeOwnedTabs(shownIds) {
     if (!shown.has(entry.id)) continue;
     const tab = await chrome.tabs.get(entry.id).catch(() => null);
     if (!tab || tab.pinned || entry.windowId !== tab.windowId || entry.groupId !== tab.groupId) continue;
+    const group = await chrome.tabGroups.get(entry.groupId).catch(() => null);
+    if (!group || group.shared || group.title !== entry.title || group.windowId !== entry.windowId) continue;
     await chrome.tabs.remove(tab.id);
   }
 }
@@ -201,10 +225,11 @@ async function handleCommand(action, params, guard) {
     const tab = await chrome.tabs.create({ url: params.url, active: params.active === true });
     const result = { tab_id: tab.id, window_id: tab.windowId, url: params.url, active: tab.active, group: '' };
     if (params.grouped !== false) {
-      const title = typeof params.group_name === 'string' && params.group_name.trim() || 'AI';
+      const task = taskGroup(params);
       // 标签已创建，后续失败不能把它报成创建失败以免客户端重试。
       try {
-        if (await groupNewTab(tab, title, guard)) result.group = title;
+        if (await groupNewTab(tab, task, guard)) result.group = task.title;
+        else result.warning = t('groupFailed');
       } catch {
         result.warning = t('groupFailed');
       }
@@ -272,6 +297,16 @@ async function handleCommand(action, params, guard) {
 function forget(id) {
   chrome.storage.session.remove(ownerKey(id)).catch(() => {});
 }
+// 用户改名后立即放弃归属，哪怕稍后又改回同一个名字也不再接管。
+chrome.tabGroups.onUpdated.addListener(group => {
+  chrome.storage.session.get(null).then(records => {
+    for (const [key, record] of Object.entries(records)) {
+      if (key.startsWith('owned:') && record.groupId === group.id && (group.shared || group.title !== record.title)) {
+        chrome.storage.session.remove(key).catch(() => {});
+      }
+    }
+  }).catch(() => {});
+});
 chrome.tabs.onRemoved.addListener(forget);
 chrome.tabs.onDetached.addListener(forget);
 chrome.tabs.onUpdated.addListener((id, changes) => {
@@ -288,14 +323,20 @@ function connectionState() {
 }
 
 async function popupState() {
-  let tabIds = [], tabError = '';
+  const tabIds = [], groups = new Map();
+  let tabError = '';
   try {
-    tabIds = (await ownedTabs()).map(t => t.id);
+    // 列表与清理范围来自同一份快照。同名分组可能属于不同窗口或任务。
+    for (const { id, groupId, title } of await ownedTabs()) {
+      tabIds.push(id);
+      if (!groups.has(groupId)) groups.set(groupId, { groupId, title, count: 0 });
+      groups.get(groupId).count++;
+    }
   } catch (error) {
     tabError = messageOf(error);
   }
   const state = connectionState();
-  return { ...state, tabIds, error: state.error || tabError };
+  return { ...state, tabIds, groups: [...groups.values()], error: state.error || tabError };
 }
 
 async function handlePopup(req) {

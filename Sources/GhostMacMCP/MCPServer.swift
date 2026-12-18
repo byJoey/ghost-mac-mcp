@@ -139,7 +139,10 @@ final class MCPServer {
             sendResult(id, [
                 "protocolVersion": Self.versions.contains(version) ? version : Self.preferredVersion,
                 "capabilities": ["tools": [String: Any]()],
-                "serverInfo": ["name": "ghost-mac-mcp", "version": "0.3.2"]
+                "instructions": L10n.text(
+                    "At the start of each Chrome task, call chrome_name_session before opening tabs. Give it a short, task-specific name in the user's language, starting with a relevant icon. Use a new session for each new task. Never include secrets or personal details.",
+                    "开始新的 Chrome 任务时，在打开标签页前先调用 chrome_name_session。用用户的语言写简短的任务名，开头放一个相关图标，例如“查东京机票”“核对账单”。每个新任务命名一次，不要写入隐私信息。"),
+                "serverInfo": ["name": "ghost-mac-mcp", "version": "1.0.0"]
             ])
         case "ping":
             sendResult(id, [:])
@@ -271,7 +274,14 @@ final class MCPServer {
             }
         case "chrome_click":
             if (args["selector"] == nil) == (args["text"] == nil) { return L10n.text("Specify exactly one of selector or text.", "selector 和 text 必须填一个，不能同时填写。") }
+        case "chrome_name_session":
+            if let name = args["name"] as? String, ChromeTask.title(name) == nil {
+                return L10n.text("Use a specific task name of up to 48 characters, or omit name to reset.", "请用不超过 48 个字符的具体任务名；省略 name 可恢复按站点分组。")
+            }
         case "chrome_open_tab":
+            if let title = args["group_name"] as? String, title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "ai", ChromeTask.title(title) == nil {
+                return L10n.text("Invalid group_name. Use up to 48 characters.", "group_name 无效，请用不超过 48 个字符的短标题。")
+            }
             guard let raw = args["url"] as? String, let url = URLComponents(string: raw),
                   let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
                   let host = url.host, !host.isEmpty, url.url != nil else { return L10n.text("Provide an HTTP or HTTPS URL with a host.", "请提供带主机名的 HTTP 或 HTTPS 网址。") }
@@ -369,10 +379,13 @@ final class MCPServer {
                 "x": axis(text("Screen X coordinate.", "屏幕横坐标。")), "y": axis(text("Screen Y coordinate.", "屏幕纵坐标。")),
                 "to_virtual_display": flag(text("Move the window to the virtual display.", "把窗口移到虚拟副屏。"))
             ]), constraints: windowTarget),
+            tool("chrome_name_session", text("Start a new Chrome task before opening tabs. Tabs opened in this task share a group across sites. Omit name to reset to site grouping. Existing tabs are not moved or renamed.", "在开页前为新的 Chrome 任务命名。同一任务跨站共用标签组。省略 name 可恢复按站点分组，已有标签页不移动、不改名。"), [
+                "name": label(text("A short task label in the user's language, prefixed with a relevant emoji, e.g. Compare flights. Do not include personal data.", "用用户的语言写具体任务名，前面加相关图标，例如“对比东京机票”。不要带个人信息。"))
+            ]),
             tool("chrome_list_tabs", text("List open Chrome tabs through the paired extension.", "通过已连接的扩展列出 Chrome 打开的标签页。")),
-            tool("chrome_open_tab", text("Open an HTTP or HTTPS URL in Chrome in the background by default.", "在 Chrome 中打开 HTTP 或 HTTPS 网址，默认在后台打开。"), [
+            tool("chrome_open_tab", text("Open an HTTP or HTTPS URL in the background. First name each task with chrome_name_session, or supply group_name.", "默认在后台打开 HTTP 或 HTTPS 网页。每项任务首次开页前请调用 chrome_name_session，或直接填写 group_name。"), [
                 "url": label(text("HTTP or HTTPS URL.", "HTTP 或 HTTPS 网址。")), "active": flag(text("Activate the new tab.", "切换到新标签页。")),
-                "grouped": flag(text("Place the new tab in a tab group.", "将新标签页放入标签组。"), true), "group_name": label(text("Tab group name (default AI).", "标签组名称，默认 AI。"))
+                "grouped": flag(text("Place the new tab in a tab group.", "将新标签页放入标签组。"), true), "group_name": label(text("Optional short task label for this tab. Overrides the session name. Without either, use the site hostname.", "本页的任务短名，优先于会话名。两者都没填时按站点域名分组。"))
             ], ["url"]),
             tool("chrome_close_tab", text("Close the specified Chrome tab.", "关闭指定的 Chrome 标签页。"), ["tab_id": tabID], ["tab_id"]),
             tool("chrome_read_page", text("Read visible text and interactive elements. Omit tab_id only if there is one active tab.", "读取网页上的可见文本和交互元素。只有一个活动标签页时才能省略 tab_id。"), [

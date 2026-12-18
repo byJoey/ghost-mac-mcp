@@ -30,7 +30,7 @@ enum L10n {
         "type_text": "输入文字", "press_key": "发送按键", "get_ui_elements": "查看控件",
         "ax_press": "点击控件", "ax_set_value": "填写文本框", "click_menu": "选择菜单项",
         "virtual_display_create": "创建虚拟副屏", "virtual_display_destroy": "关闭虚拟副屏", "move_window": "移动窗口",
-        "chrome_list_tabs": "列出标签页", "chrome_open_tab": "打开标签页", "chrome_close_tab": "关闭标签页",
+        "chrome_name_session": "命名浏览任务", "chrome_list_tabs": "列出标签页", "chrome_open_tab": "打开标签页", "chrome_close_tab": "关闭标签页",
         "chrome_read_page": "读取网页", "chrome_click": "点击网页控件", "chrome_fill": "填写网页表单",
         "chrome_eval": "执行网页脚本"
     ]
