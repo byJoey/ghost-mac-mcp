@@ -1,4 +1,5 @@
 importScripts('page.js');
+importScripts('upload.js');
 
 const t = (key, value) => chrome.i18n.getMessage(key, value);
 const HOST = 'com.ghostmac.bridge';
@@ -45,6 +46,7 @@ function messageOf(error, fallback = 'chromeError') {
 }
 
 function retryLater(error) {
+  discardUploads();
   connected = false;
   port = null;
   connectionError = messageOf(error, 'hostFailed');
@@ -211,6 +213,7 @@ async function closeOwnedTabs(shownIds) {
 }
 
 async function handleCommand(action, params, guard) {
+  if (action === 'upload') return handleUpload(params, guard);
   if (action === 'list_tabs') {
     const [tabs, groups] = await Promise.all([chrome.tabs.query({}), chrome.tabGroups.query({})]);
     const titles = new Map(groups.map(g => [g.id, g.title]));
@@ -291,6 +294,7 @@ async function handleCommand(action, params, guard) {
     throw error;
   }
   if (frame.result.error) throw new ExtensionError(frame.result.error);
+  if (action === 'read_page') return { tab_id: id, document_id: frame.documentId, ...frame.result };
   return { tab_id: id, ...frame.result };
 }
 
@@ -308,8 +312,10 @@ chrome.tabGroups.onUpdated.addListener(group => {
   }).catch(() => {});
 });
 chrome.tabs.onRemoved.addListener(forget);
+chrome.tabs.onRemoved.addListener(id => discardUploads(id));
 chrome.tabs.onDetached.addListener(forget);
 chrome.tabs.onUpdated.addListener((id, changes) => {
+  if (changes.status === 'loading' || changes.url || changes.discarded) discardUploads(id);
   if (changes.pinned || changes.groupId !== undefined) {
     chrome.storage.session.get(ownerKey(id)).then(records => {
       const record = records[ownerKey(id)];
@@ -346,6 +352,7 @@ async function handlePopup(req) {
     if (req.paused) {
       paused = true;
       pauseGeneration++;
+      discardUploads();
       refreshBadge();
     }
     const generation = pauseGeneration;

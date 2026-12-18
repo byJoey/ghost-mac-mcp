@@ -51,7 +51,7 @@ printf '%s\n' "$HOME/Applications/GhostMac/ghost-mac-mcp"
 
 4. Restart your client and call `check_permissions`. In System Settings > Privacy & Security, grant Accessibility for desktop input and Screen Recording for screenshots to the terminal or MCP client that launches GhostMac.
 
-The menu, descriptions for all 23 tools and errors follow the first preferred macOS language. To override it, add `"env": {"GHOSTMAC_LANG": "en"}` alongside `command`, or use `zh` for Chinese. The Chrome extension follows the browser's language and includes English, Simplified Chinese and Traditional Chinese.
+The menu, descriptions for all 24 tools and errors follow the first preferred macOS language. To override it, add `"env": {"GHOSTMAC_LANG": "en"}` alongside `command`, or use `zh` for Chinese. The Chrome extension follows the browser's language and includes English, Simplified Chinese and Traditional Chinese.
 
 ## Install the Chrome extension
 
@@ -121,6 +121,25 @@ The extension can see titles and URLs of tabs in this Chrome profile, not just t
 
 Pass a `tab_id` from `chrome_list_tabs` to click, fill, run scripts or close tabs. `chrome_eval` is disabled by default. Set `GHOSTMAC_ALLOW_EVAL=1` to enable it. A site's Content Security Policy can still block it.
 
+## Upload files in a background tab
+
+To add a cover image to a draft, tell your agent which file to use and which site should receive it. GhostMac can select it in a background tab without opening the system file picker or enabling remote debugging. **Some sites upload immediately on selection**, even before you click Submit.
+
+Call `chrome_read_page` to check the URL and find the input in `file_inputs`. This includes file inputs hidden behind custom buttons. Skip the button and pass the returned `tab_id`, `document_id` and the input's `selector` to `chrome_upload`, for example:
+
+```json
+{
+  "tab_id": 7,
+  "document_id": "replace-with-the-document-id-you-just-read",
+  "selector": "#cover",
+  "paths": ["/Users/yourname/Pictures/cover.jpg"]
+}
+```
+
+Use absolute paths to the local files you specified. Select up to 16 files totaling at most 512 MiB. For more than one file, check that the input has `multiple: true`. This works with `input[type=file]` in the main document. Folders, symbolic links and drop zones without a file input are not supported.
+
+`ok: true` means the page received the selection. The tool does not click Submit. Check the site's progress indicator or receipt for upload completion. Pausing, reloading the page or replacing a file during transfer discards data that has not reached the page yet. Read the page again before starting a new upload.
+
 ## Update and uninstall
 
 - Move your windows off the virtual display, quit clients running GhostMac, disable the extension and back up the old folder. Extract the new release to the same path, register the native host again, reload the extension and restart your client. If upgrading from 0.2.x, remove the old extension and load the new one as described above.
@@ -179,6 +198,7 @@ Each batch accepts up to 12 actions, 5 seconds of waits and 2048 UTF-16 code uni
 | `virtual_display_create`, `move_window`, `virtual_display_destroy` | Create a software display, move a window and check its reported position, then remove the display. |
 | `chrome_name_session`, `chrome_list_tabs`, `chrome_open_tab`, `chrome_close_tab` | Name a task and list, open or close Chrome tabs. |
 | `chrome_read_page`, `chrome_click`, `chrome_fill`, `chrome_eval` | Inspect a page, click by unique CSS selector or exact visible text, fill a field or run optional page JavaScript. |
+| `chrome_upload` | Select local files in a background tab, including hidden and multiple file inputs. |
 
 `click_window` uses process-directed events for native apps and a single Accessibility action for Electron or Chromium in `auto` mode. There is no automatic physical mouse fallback. Use `delivery: "hid"` only if you intend to move the physical cursor briefly. The exact window must be frontmost and the click point unobstructed. `computer_actions` never requests HID and rejects Chromium drag and double-click steps.
 
@@ -186,7 +206,7 @@ Each batch accepts up to 12 actions, 5 seconds of waits and 2048 UTF-16 code uni
 
 **Pause Control** in the menu bar stops further input from that server, including queued writes and virtual display changes. Resuming does not replay those writes. You can still inspect windows and tabs. The Chrome popup also has a separate **Pause** switch for browser writes. Neither switch undoes events already sent. If you run several MCP clients, each server has its own menu bar item.
 
-The server accepts newline-delimited JSON requests up to 1 MiB. It queues up to 16 outstanding tool calls and runs one at a time. Closing stdin drains accepted requests and exits. Cancel a queued call with `notifications/cancelled`. After a Chrome timeout, inspect the tab before retrying.
+The server accepts newline-delimited JSON requests up to 1 MiB. The local process streams file contents in chunks, outside the MCP request. It queues up to 16 outstanding tool calls and runs one at a time. Closing stdin drains accepted requests and exits. Use `notifications/cancelled` to cancel a queued call or a transfer before it reaches the page. After a Chrome timeout, inspect the tab before retrying.
 
 ## Tests and limits
 
@@ -194,7 +214,7 @@ For development, run `Scripts/test-swift.sh` and `node --test Tests/Chrome/*.tes
 
 After a release build, run `python3 Tests/Desktop/smoke.py` on a Mac with the permissions above and a separate secondary display for a desktop check. It opens a temporary AppKit window on the GhostMac display or a secondary monitor, sends input only to that window and compares the events it received with the requested coordinates and text.
 
-On Apple Silicon with macOS 26.7.3 and Swift 6.3.1, an AppKit test window received background clicks at the requested coordinates, a drag, scrolling, Unicode text and key events. Accessibility presses and field writes were read back. Moving that window onto a 1280 × 800 virtual display and removing the display were checked against WindowServer. Chrome 159 was tested in a separate profile with local pages, including pause and grouped-tab cleanup.
+On Apple Silicon with macOS 26.7.3 and Swift 6.3.1, an AppKit test window received background clicks at the requested coordinates, a drag, scrolling, Unicode text and key events. Accessibility presses and field writes were read back. Moving that window onto a 1280 × 800 virtual display and removing the display were checked against WindowServer. Chrome 159 was tested in a separate profile with local pages, including pause and grouped-tab cleanup. A local server verified filenames and SHA-256 hashes after a multi-file upload. The active tab stayed put and no file picker opened.
 
 - Some apps ignore background keyboard or mouse events. An event being posted does not prove the application acted on it. Check the returned screenshot or read the Accessibility tree.
 - Minimized windows and Stage Manager thumbnails may not have a usable frame. A screenshot may be blank or time out.

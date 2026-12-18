@@ -125,7 +125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let title = (args["name"] as? String).flatMap(ChromeTask.title)
             chromeTask.start(title)
             return .json(["group_name": title ?? "", "grouped_by_site": title == nil])
-        case "chrome_list_tabs", "chrome_read_page", "chrome_open_tab", "chrome_close_tab", "chrome_click", "chrome_fill", "chrome_eval":
+        case "chrome_list_tabs", "chrome_read_page", "chrome_open_tab", "chrome_close_tab", "chrome_click", "chrome_fill", "chrome_upload", "chrome_eval":
             StatusBarController.shared.beginActivity(app: "Chrome", action: name)
             defer { StatusBarController.shared.endActivity() }
             if name != "chrome_list_tabs" { WindowBadgeController.shared.showBadge(forApp: "Google Chrome", action: name) }

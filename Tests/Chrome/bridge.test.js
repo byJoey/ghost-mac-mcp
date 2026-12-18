@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const path = require('node:path');
 const { readFileSync } = require('node:fs');
+const { File } = require('node:buffer');
 const source = file => readFileSync(path.join(__dirname, '../../chrome-extension', file), 'utf8');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const url = 'https://example.test/';
@@ -11,7 +12,11 @@ function event() {
   const listeners = [];
   return {
     addListener: listener => listeners.push(listener),
-    emit: (...args) => listeners.forEach(listener => listener(...args))
+    removeListener(listener) {
+      const index = listeners.indexOf(listener);
+      if (index !== -1) listeners.splice(index, 1);
+    },
+    emit: (...args) => [...listeners].forEach(listener => listener(...args))
   };
 }
 
@@ -122,7 +127,8 @@ function fixture(loadSettings = async () => ({}), locale = 'en') {
         scripts.push({ target, args, world });
         // 与 Service Worker 隔离，防止意外引用扩展作用域。
         const inject = vm.runInContext(`(${func.toString()})`, page);
-        return [{ result: await inject(...args) }];
+        if (target.documentIds && !target.documentIds.includes('doc')) throw Error('No document with id');
+        return [{ frameId: 0, documentId: 'doc', result: await inject(...args) }];
       }
     }
   };
@@ -161,6 +167,7 @@ function fixture(loadSettings = async () => ({}), locale = 'en') {
 test('安装权限只包含 HTTP/HTTPS 页面和 Native Messaging', () => {
   const manifest = JSON.parse(source('manifest.json'));
   assert.ok(manifest.permissions.includes('nativeMessaging'));
+  assert.ok(!manifest.permissions.includes('debugger'));
   assert.deepEqual(manifest.host_permissions, ['http://*/*', 'https://*/*']);
 });
 
@@ -378,11 +385,13 @@ test('扩展名称、描述、工具栏标题及三份文案键完全一致', ()
       if (locale === 'en') assert.match(text, /GhostMac/);
       else assert.match(text, /[\u4e00-\u9fff]/);
     }
-    for (const action of ['list_tabs', 'open_tab', 'close_tab', 'read_page', 'click', 'fill', 'eval']) {
+    for (const action of ['list_tabs', 'open_tab', 'close_tab', 'read_page', 'click', 'fill', 'upload', 'eval']) {
       assert.ok(strings[`operation_${action}`].message);
+      assert.ok(strings[`badge_${action}`].message);
     }
     for (const [, key] of source('popup.html').matchAll(/data-i18n="(\w+)"/g)) assert.ok(strings[key]);
     for (const [, key] of source('page.js').matchAll(/error: '(\w+)'/g)) assert.ok(strings[key]);
+    for (const [, key] of source('upload.js').matchAll(/'((?:upload|page)[A-Z]\w+)'/g)) assert.ok(strings[key], key);
   }
 });
 
@@ -607,4 +616,139 @@ test('弹窗按纯文本显示任务名，连续开页、改名实时更新，�
   assert.ok(get(userTab));
   assert.ok(get(later));
   assert.equal(nodes.aiTabs.textContent, '1');
+});
+
+async function uploadFixture() {
+  const f = fixture();
+  const { chrome, page, call } = f;
+  const events = [], messages = [], listener = event();
+  class Input {
+    id = 'upload'; type = 'file'; localName = 'input'; multiple = true; files = [];
+    webkitdirectory = false; accept = '.txt'; disabled = false;
+    getBoundingClientRect() { return { width: 0, height: 0 }; }
+    getAttribute() { return ''; }
+    matches(s) { return s === ':disabled' && this.disabled; }
+    closest() { return null; }
+    dispatchEvent(e) { events.push([e.type, e.bubbles]); }
+  }
+  const input = new Input();
+  class Transfer {
+    files = []; items = { add: file => this.files.push(file) };
+  }
+  Object.assign(page, {
+    HTMLInputElement: Input, DataTransfer: Transfer, Blob, File, atob, CSS: { escape: id => id },
+    chrome: { runtime: { id: chrome.runtime.id, onMessage: listener } },
+    setTimeout: fn => fn, clearTimeout() {}
+  });
+  page.window = page.top = page;
+  page.document.querySelectorAll = () => [input];
+  chrome.tabs.sendMessage = async (tab, message, target) => {
+    assert.equal(tab, 1);
+    assert.equal(target.documentId, 'doc');
+    messages.push(message.phase);
+    let reply;
+    listener.emit(message, { id: chrome.runtime.id }, result => { reply = result; });
+    return reply;
+  };
+  await f.ready();
+  const file = { name: '试试.txt', size: 3, type: 'text/plain', lastModified: 123456 };
+  const upload = (phase, params = {}) => call('upload', { upload_id: 'one', phase, ...params });
+  const begin = (more = {}) => upload('begin', { tab_id: 1, document_id: 'doc', selector: '#upload', files: [file], ...more });
+  const chunk = (more = {}) => upload('chunk', { index: 0, offset: 0, data: 'YQBi', ...more });
+  return { ...f, begin, chunk, file, events, input, messages, upload, Input, listener };
+}
+
+test('读取隐藏文件框，指定文档分块上传，提交之前页面看不到选中的文件', async () => {
+  const { call, begin, chunk, upload, input, file, events, scripts, get, popup } = await uploadFixture();
+  const { result: read } = await call('read_page', { tab_id: 1 });
+  assert.equal(read.document_id, 'doc');
+  assert.deepEqual(read.interactive, []);
+  assert.deepEqual(read.file_inputs, [{ selector: '#upload', text: '', hidden: true, disabled: false,
+    directory: false, accept: '.txt', multiple: true }]);
+  const empty = { ...file, name: '空.txt', size: 0 };
+  assert.ok((await begin({ files: [file, empty] })).result.ok);
+  assert.equal(scripts.at(-1).world, 'ISOLATED');
+  assert.deepEqual([...scripts.at(-1).target.documentIds], ['doc']);
+  assert.ok((await chunk({ data: 'YQ==' })).result.ok);
+  assert.ok((await chunk({ offset: 1, data: 'AGI=' })).result.ok);
+  assert.deepEqual(input.files, []);
+  assert.deepEqual(events, []);
+  const result = (await upload('commit')).result;
+  assert.deepEqual(result.files, [{ name: file.name, size: 3, type: 'text/plain' }, { name: empty.name, size: 0, type: 'text/plain' }]);
+  assert.equal(await input.files[0].text(), 'a\0b');
+  assert.equal(input.files[0].lastModified, file.lastModified);
+  assert.equal(get(1).active, false);
+  assert.equal(get(2).active, true);
+  assert.equal((await popup()).lastAction, 'upload');
+  assert.ok((await upload('commit')).error);
+  assert.deepEqual(events, [['input', true], ['change', true]]);
+});
+
+test('拒绝旧文档、非文件框、目录、禁用、重复目标及单选框接收多文件', async () => {
+  const { begin, input, file, page, events, messages } = await uploadFixture();
+  assert.ok((await begin({ document_id: 'previous' })).error);
+  assert.ok((await begin({ tab_id: 0 })).error);
+  assert.ok((await begin({ files: [{ ...file, name: '/private/secret' }] })).error);
+  input.type = 'text';
+  assert.ok((await begin()).error);
+  input.type = 'file'; input.webkitdirectory = true;
+  assert.ok((await begin()).error);
+  input.webkitdirectory = false; input.disabled = true;
+  assert.match((await begin()).error, /disabled/);
+  input.disabled = false; input.multiple = false;
+  assert.match((await begin({ files: [file, file] })).error, /one file/);
+  page.document.querySelectorAll = () => [input, input];
+  assert.match((await begin()).error, /Multiple/);
+  assert.deepEqual(messages, []);
+  assert.deepEqual(events, []);
+});
+
+test('拒绝丢块、越界、重复块、非 Base64、乱序和冒充提交的页面消息', async () => {
+  for (const bad of [null, { offset: 1 }, { index: 1 }, { data: '==' }, { data: 'YWFhYQ==' }, { data: '' }, 'repeat']) {
+    const { begin, chunk, upload, listener, events, input } = await uploadFixture();
+    await begin();
+    listener.emit({ upload_id: 'one', phase: 'commit' }, { id: 'other' }, () => assert.fail());
+    if (bad === 'repeat') { await chunk(); assert.ok((await chunk()).error); }
+    else if (bad) assert.ok((await chunk(bad)).error);
+    assert.ok((await upload('commit')).error);
+    assert.deepEqual(events, []);
+    assert.deepEqual(input.files, []);
+  }
+});
+
+test('准备后换控件、用户改选文件、跳转或刷新，都不把文件交给网页', async () => {
+  for (const action of ['replace', 'selection', 'disabled', 'navigate', 'reload']) {
+    const { begin, chunk, upload, page, Input, input, events, chrome } = await uploadFixture();
+    assert.ok((await begin()).result.ok);
+    assert.ok((await chunk()).result.ok);
+    if (action === 'replace') page.document.querySelectorAll = () => [new Input()];
+    if (action === 'selection') input.files = ['other'];
+    if (action === 'disabled') input.disabled = true;
+    if (action === 'navigate') page.location = new URL(url + 'elsewhere');
+    if (action === 'reload') chrome.tabs.onUpdated.emit(1, { status: 'loading' });
+    assert.ok((await upload('commit')).error, action);
+    assert.deepEqual(events, []);
+    assert.deepEqual(input.files, action === 'selection' ? ['other'] : []);
+  }
+});
+
+test('暂停再恢复、断线重连、主动取消和超时都销毁在途分块', async () => {
+  for (const action of ['pause', 'disconnect', 'abort', 'timeout']) {
+    const { begin, chunk, upload, popup, ready, ports, messages, timers, input, events } = await uploadFixture();
+    await begin();
+    await chunk();
+    if (action === 'pause') {
+      await popup('set_paused', { paused: true });
+      await popup('set_paused', { paused: false });
+    } else if (action === 'disconnect') {
+      ports[0].disconnect();
+      await popup('reconnect');
+      await ready();
+    } else if (action === 'abort') await upload('abort');
+    else for (const [expire, ms] of timers) if (ms === 30000) expire();
+    assert.deepEqual(messages, ['chunk', 'abort']);
+    assert.ok((await upload('commit')).error);
+    assert.deepEqual(input.files, []);
+    assert.deepEqual(events, []);
+  }
 });

@@ -12,7 +12,7 @@ enum WindowBadge {
         "ax_press": "Press control", "ax_set_value": "Fill field", "click_menu": "Select menu",
         "virtual_display_create": "Add display", "virtual_display_destroy": "Remove display", "move_window": "Move window",
         "chrome_name_session": "Name task", "chrome_list_tabs": "List tabs", "chrome_open_tab": "Open tab", "chrome_close_tab": "Close tab",
-        "chrome_read_page": "Read page", "chrome_click": "Click", "chrome_fill": "Fill form", "chrome_eval": "Run script"
+        "chrome_read_page": "Read page", "chrome_click": "Click", "chrome_fill": "Fill form", "chrome_upload": "Upload files", "chrome_eval": "Run script"
     ]
 
     // 只展示动作，不把输入内容、网址或控件标题带到屏幕上。

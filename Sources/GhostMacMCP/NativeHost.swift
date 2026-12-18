@@ -34,19 +34,22 @@ extension ChromeBridge {
             let client = accept(listener, nil, nil)
             guard client >= 0 else { continue }
             defer { close(client) }
-            guard trustedPeer(client), (try? nonblocking(client)) != nil else { continue }
-            let greetingDeadline = ProcessInfo.processInfo.systemUptime + 2
-            guard (try? writeMessage(["type": "ready"], to: client, until: greetingDeadline)) != nil,
-                  let request = try? readMessage(client, until: greetingDeadline),
-                  let id = request["id"] as? String, UUID(uuidString: id) != nil,
-                  let action = request["action"] as? String,
-                  ["list_tabs", "open_tab", "close_tab", "read_page", "click", "fill", "eval"].contains(action),
-                  request["params"] is [String: Any] else { continue }
-            let deadline = ProcessInfo.processInfo.systemUptime + 10
-            try writeMessage(request, to: output, until: deadline)
-            let reply = try readMessage(input, until: deadline)
-            guard reply["id"] as? String == id else { throw BridgeError(uncertain) }
-            try? writeMessage(reply, to: client, until: deadline)
+            // 原生宿主常驻，每个分块转发后立即释放 JSON 编解码的临时对象。
+            try autoreleasepool {
+                guard trustedPeer(client), (try? nonblocking(client)) != nil else { return }
+                let greetingDeadline = ProcessInfo.processInfo.systemUptime + 2
+                guard (try? writeMessage(["type": "ready"], to: client, until: greetingDeadline)) != nil,
+                      let request = try? readMessage(client, until: greetingDeadline),
+                      let id = request["id"] as? String, UUID(uuidString: id) != nil,
+                      let action = request["action"] as? String,
+                      ["list_tabs", "open_tab", "close_tab", "read_page", "click", "fill", "upload", "eval"].contains(action),
+                      request["params"] is [String: Any] else { return }
+                let deadline = ProcessInfo.processInfo.systemUptime + 10
+                try writeMessage(request, to: output, until: deadline)
+                let reply = try readMessage(input, until: deadline)
+                guard reply["id"] as? String == id else { throw BridgeError(uncertain) }
+                try? writeMessage(reply, to: client, until: deadline)
+            }
         }
     }
 }

@@ -44,10 +44,10 @@ struct MCPServerTests {
         let results = try replies.map { try #require($0["result"] as? Object) }
         #expect(results[0]["protocolVersion"] as? String == "2024-11-05")
         #expect(results[1]["protocolVersion"] as? String == "2025-11-25")
-        #expect((results[1]["serverInfo"] as? Object)?["version"] as? String == "1.0.0")
+        #expect((results[1]["serverInfo"] as? Object)?["version"] as? String == "1.1.0")
         #expect(replies[2]["id"] as? String == "list")
         let tools = try #require(results[2]["tools"] as? [Object])
-        #expect(Set(tools.compactMap { $0["name"] as? String }).count == 23)
+        #expect(Set(tools.compactMap { $0["name"] as? String }).count == 24)
         #expect(tools.last?["name"] as? String == "computer_actions")
         for tool in tools.dropLast() {
             let schema = try #require(tool["inputSchema"] as? Object)
@@ -76,7 +76,7 @@ struct MCPServerTests {
         }
         func protocolData(chinese: Bool) throws -> Data {
             let tools = MCPServer.toolDefinitions(chinese: chinese)
-            #expect(tools.count == 23)
+            #expect(tools.count == 24)
             let schemas = try tools.map { try inspect($0, chinese: chinese, expectsDescription: true) }
             return try JSONSerialization.data(withJSONObject: schemas, options: [.sortedKeys])
         }
@@ -182,6 +182,44 @@ struct MCPServerTests {
         ]
         for (name, args) in valid {
             #expect(MCPServer.validationError(name: name, args: args) == nil, "\(name)")
+        }
+    }
+
+    @Test func uploadRequiresAnExplicitDocumentAndLocalFiles() throws {
+        let args: Object = ["tab_id": 7, "document_id": "doc", "selector": "#attachment", "paths": ["/tmp/图片.png"]]
+        #expect(MCPServer.validationError(name: "chrome_upload", args: args) == nil)
+        for key in args.keys {
+            var invalid = args
+            invalid[key] = nil
+            #expect(MCPServer.validationError(name: "chrome_upload", args: invalid) != nil)
+        }
+        for value: Any in [[], ["./note"], ["/tmp/a", 3], ["/tmp/a\0b"], Array(repeating: "/a", count: 17)] as [Any] {
+            var invalid = args
+            invalid["paths"] = value
+            #expect(MCPServer.validationError(name: "chrome_upload", args: invalid) != nil)
+        }
+    }
+
+    @Test func cancellingAnActiveUploadStopsBeforeTheNextPacket() throws {
+        let active = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
+        let upload = try request(1, "chrome_upload", ["tab_id": 7, "document_id": "doc", "selector": "#attachment", "paths": ["/a"]])
+        let cancel = Data(#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#.utf8) + Data([10])
+        let server = MCPServer(toolExecutor: { _, _ in
+            active.signal()
+            #expect(resume.wait(timeout: .now() + 5) == .success)
+            #expect(ControlGate.isBlocked)
+            return .text("cancelled")
+        }, write: { _ in Issue.record("取消的调用不应再收到结果") })
+        var step = 0
+        server.serve {
+            step += 1
+            if step == 1 { return upload }
+            if step == 2 {
+                #expect(active.wait(timeout: .now() + 5) == .success)
+                return cancel
+            }
+            resume.signal()
+            return nil
         }
     }
 

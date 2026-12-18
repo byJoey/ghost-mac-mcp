@@ -5,6 +5,7 @@ enum ControlGate {
     struct Stamp {
         let generation: UInt64
         let paused: Bool
+        var cancelled: () -> Bool = { false }
     }
 
     private static let lock = NSLock()
@@ -37,6 +38,6 @@ enum ControlGate {
         let current = snapshot()
         guard !current.paused else { return true }
         guard let stamp = Thread.current.threadDictionary[taskKey] as? Stamp else { return false }
-        return stamp.paused || current.generation != stamp.generation
+        return stamp.paused || current.generation != stamp.generation || stamp.cancelled()
     }
 }

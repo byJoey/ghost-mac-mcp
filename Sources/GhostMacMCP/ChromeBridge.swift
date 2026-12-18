@@ -198,6 +198,25 @@ enum ChromeBridge {
     }
 
     static func call(action: String, params: [String: Any] = [:]) -> Result<[String: Any], Error> {
+        guard action == "upload" else { return exchange(action: action, params: params) }
+        // 路径只在发起任务的 MCP 进程中解析。分块逐个确认，其他客户端在块之间仍可读取标签。
+        return Result {
+            var started: String?
+            do {
+                return try ChromeUpload.send(params) { packet in
+                    let response = try exchange(action: action, params: packet).get()
+                    if packet["phase"] as? String == "begin" { started = packet["upload_id"] as? String }
+                    return response
+                }
+            } catch {
+                // 只丢弃未提交的分块，绝不重试提交。
+                if let started { _ = exchange(action: action, params: ["phase": "abort", "upload_id": started]) }
+                throw error
+            }
+        }
+    }
+
+    private static func exchange(action: String, params: [String: Any]) -> Result<[String: Any], Error> {
         Result {
             let fd = try openConnection()
             defer { close(fd) }
@@ -206,7 +225,8 @@ enum ChromeBridge {
             // 宿主空闲才允许下发，等待期间发生的急停不能被跨进程排队吞掉。
             let greeting = try readMessage(fd, until: deadline)
             guard greeting["type"] as? String == "ready" else { throw BridgeError(unavailable) }
-            if action != "list_tabs" && action != "read_page" && ControlGate.isBlocked {
+            let discarding = action == "upload" && params["phase"] as? String == "abort"
+            if action != "list_tabs" && action != "read_page" && !discarding && ControlGate.isBlocked {
                 throw BridgeError(L10n.text("Control is paused or this request was cancelled.", "操控已暂停或本次请求已取消。"))
             }
             try writeMessage(["id": id, "action": action, "params": params], to: fd, until: deadline)

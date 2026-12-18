@@ -51,7 +51,7 @@ printf '%s\n' "$HOME/Applications/GhostMac/ghost-mac-mcp"
 
 4. 重启 MCP 客户端，调用 `check_permissions`。打开「系统设置」里的「隐私与安全性」，给启动 GhostMac 的客户端或终端授予所需权限。桌面操作用「辅助功能」，截图用「屏幕与系统录音」。
 
-菜单栏、23 个工具的说明和报错跟随 macOS 首选语言。要指定中文，在 `command` 同级加上 `"env": {"GHOSTMAC_LANG": "zh"}`，英文用 `en`。Chrome 扩展跟随浏览器语言，支持简体中文、繁体中文和英文。
+菜单栏、24 个工具的说明和报错跟随 macOS 首选语言。要指定中文，在 `command` 同级加上 `"env": {"GHOSTMAC_LANG": "zh"}`，英文用 `en`。Chrome 扩展跟随浏览器语言，支持简体中文、繁体中文和英文。
 
 ## 安装 Chrome 扩展
 
@@ -121,6 +121,25 @@ printf '%s\n' "$HOME/Applications/GhostMac/ghost-mac-mcp"
 
 点击、填表、执行脚本或关页时，要传入 `chrome_list_tabs` 返回的 `tab_id`。`chrome_eval` 默认关闭，可通过 `GHOSTMAC_ALLOW_EVAL=1` 启用。网站自身的内容安全策略仍可能禁止执行脚本。
 
+## 在后台上传文件
+
+比如要给草稿加一张封面，告诉 AI 用哪张图、放到哪个网站。GhostMac 可以直接把文件交给后台标签页，不弹出系统选文件窗口，也不用开远程调试。**有些网站选好文件就开始上传**，即使还没点「提交」。
+
+先用 `chrome_read_page` 确认网址，找到 `file_inputs` 里的上传框。网站把文件框藏在按钮后面也能读到，不用点按钮。把返回的 `tab_id`、`document_id` 和对应的 `selector` 填入 `chrome_upload`，例如：
+
+```json
+{
+  "tab_id": 7,
+  "document_id": "替换成刚读到的文档 ID",
+  "selector": "#cover",
+  "paths": ["/Users/你的用户名/Pictures/封面.jpg"]
+}
+```
+
+`paths` 只填你指定的本地文件绝对路径。一次最多 16 个文件，合计不超过 512 MiB。选多个文件时，先看上传框的 `multiple` 是否为 `true`。支持主文档里的 `input[type=file]`，不支持文件夹、符号链接或只有拖放区的页面。
+
+返回 `ok: true` 表示网页收到了文件，工具不会替你点提交。上传是否完成，接着看网站的进度或回执。传到一半暂停、刷新页面或更换文件，GhostMac 会丢弃还没交给网页的内容。恢复后要重新读取页面并发起上传。
+
 ## 更新和卸载
 
 - 更新前，先把虚拟副屏上的窗口移回原处，退出使用 GhostMac 的 MCP 客户端，停用扩展，备份旧目录。把新发行包解压在原路径，再注册本机服务、重新加载扩展并启动客户端。从 0.2.x 升级时请移除旧扩展，按上面的步骤重新加载。
@@ -182,6 +201,7 @@ printf '%s\n' "$HOME/Applications/GhostMac/ghost-mac-mcp"
 | `virtual_display_create`、`move_window`、`virtual_display_destroy` | 创建虚拟副屏、移动窗口、关闭副屏 |
 | `chrome_name_session`、`chrome_list_tabs`、`chrome_open_tab`、`chrome_close_tab` | 命名任务，列出、打开和关闭 Chrome 标签页 |
 | `chrome_read_page`、`chrome_click`、`chrome_fill`、`chrome_eval` | 读取网页、按唯一选择器或准确文字点击、填表、执行脚本 |
+| `chrome_upload` | 给后台标签页的文件框选择本地文件，支持隐藏的文件框和多选 |
 
 `click_window` 默认的 `auto` 模式向原生应用定向发送事件。对 Electron 和 Chromium 应用，它会尝试一次辅助功能点击，失败不会改用物理鼠标。只有明确指定 `delivery: "hid"` 才会短暂移动鼠标，此时目标窗口必须在最前面，落点不能被遮住。`computer_actions` 不使用 HID，也不支持在 Chromium 窗口里拖拽或双击。
 
@@ -189,7 +209,7 @@ printf '%s\n' "$HOME/Applications/GhostMac/ghost-mac-mcp"
 
 点菜单栏的「暂停操控」，当前服务会停止后续输入、队列中的写入和副屏变更。暂停时仍可查看窗口和标签页。点「恢复操控」不会重放之前的写入。多个客户端各有自己的菜单栏图标，Chrome 扩展也有独立的暂停开关。已经发给应用的事件不能撤销。
 
-服务通过标准输入逐行读取 JSON，单条上限 1 MiB。最多同时接收 16 个未完成的工具调用，按顺序执行。可以用 `notifications/cancelled` 取消还在排队的请求。关闭标准输入后，服务处理完已接收的请求再退出。
+服务通过标准输入逐行读取 JSON，单条上限 1 MiB。上传的文件由本机程序分块发送，不用把内容写进请求。最多同时接收 16 个未完成的工具调用，按顺序执行。可以用 `notifications/cancelled` 取消排队的请求，或中断还没交给网页的文件传输。关闭标准输入后，服务处理完已接收的请求再退出。
 
 ## 测试与限制
 
@@ -202,7 +222,7 @@ node --test Tests/Chrome/*.test.js
 
 主程序不依赖第三方 Swift 包。Node 只用于扩展测试。编译发行版后，在有独立副屏和所需权限的 Mac 上运行 `python3 Tests/Desktop/smoke.py`。脚本在副屏创建临时窗口，核对窗口收到的点击坐标、拖动、滚动和输入内容，结束后关闭测试窗口。
 
-实测环境为 Apple 芯片、macOS 26.7.3、Swift 6.3.1 和 Chrome 159。后台输入、辅助功能读写、虚拟副屏移窗和回收都在本机验证过。Chrome 使用独立用户配置和本地测试页，验证了暂停及标签页清理。
+实测环境为 Apple 芯片、macOS 26.7.3、Swift 6.3.1 和 Chrome 159。后台输入、辅助功能读写、虚拟副屏移窗和回收都在本机验证过。Chrome 使用独立用户配置和本地测试页，验证了暂停及标签页清理。后台多选上传时，接收端核对了文件名和 SHA-256，前台标签没变，没弹出选文件窗口。
 
 - 部分应用会忽略后台按键或鼠标事件。发出事件不代表页面已经响应，请查看回图或读取控件确认。
 - 窗口最小化或被台前调度收进侧栏后，截图可能变成缩略图、空白或超时。

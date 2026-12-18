@@ -32,7 +32,7 @@ final class MCPServer {
     private let writeQueue = DispatchQueue(label: "ghost.mac.mcp.stdout")
     private let toolQueue = DispatchQueue(label: "ghost.mac.mcp.tools", qos: .userInitiated, autoreleaseFrequency: .workItem)
     private enum RequestID: Hashable, Sendable { case text(String), integer(Int) }
-    private enum CallState { case queued, running, cancelled }
+    private enum CallState { case queued, running, uploading, cancelled }
     private let pendingLock = NSLock()
     private var pending: [RequestID: CallState] = [:]
     private let toolExecutor: (String, [String: Any]) -> MCPToolResult
@@ -109,12 +109,12 @@ final class MCPServer {
               let method = req["method"] as? String, !method.isEmpty else {
             return sendError(NSNull(), -32600, L10n.text("Invalid JSON-RPC request", "JSON-RPC 请求格式不正确。"))
         }
-        // 取消仅作用于尚未执行的请求，已发出的系统事件不能撤销。所有通知均不回包。
+        // 上传在分块之间和最终交给网页前都能取消。已发出的系统事件不能撤销。
         guard let id = req["id"] else {
             if method == "notifications/cancelled", let params = req["params"] as? [String: Any],
                let key = Self.requestID(params["requestId"]) {
                 pendingLock.withLock {
-                    if pending[key] == .queued { pending[key] = .cancelled }
+                    if pending[key] == .queued || pending[key] == .uploading { pending[key] = .cancelled }
                 }
             }
             return
@@ -142,7 +142,7 @@ final class MCPServer {
                 "instructions": L10n.text(
                     "At the start of each Chrome task, call chrome_name_session before opening tabs. Give it a short, task-specific name in the user's language, starting with a relevant icon. Use a new session for each new task. Never include secrets or personal details.",
                     "开始新的 Chrome 任务时，在打开标签页前先调用 chrome_name_session。用用户的语言写简短的任务名，开头放一个相关图标，例如“查东京机票”“核对账单”。每个新任务命名一次，不要写入隐私信息。"),
-                "serverInfo": ["name": "ghost-mac-mcp", "version": "1.0.0"]
+                "serverInfo": ["name": "ghost-mac-mcp", "version": "1.1.0"]
             ])
         case "ping":
             sendResult(id, [:])
@@ -176,11 +176,16 @@ final class MCPServer {
                 guard !self.writeQueue.sync(execute: { self.outputClosed }) else { return }
                 let ready = self.pendingLock.withLock {
                     guard self.pending[key] == .queued else { return false }
-                    self.pending[key] = .running
+                    self.pending[key] = name == "chrome_upload" ? .uploading : .running
                     return true
                 }
                 guard ready else { return }
-                let result = ControlGate.run(stamp) { self.toolExecutor(name, args) }
+                var control = stamp
+                if name == "chrome_upload" {
+                    control.cancelled = { self.pendingLock.withLock { self.pending[key] == .cancelled } }
+                }
+                let result = ControlGate.run(control) { self.toolExecutor(name, args) }
+                if control.cancelled() { return }
                 self.sendResult(id, ["content": result.content, "isError": result.isError])
             }
         default:
@@ -244,7 +249,7 @@ final class MCPServer {
                 if let max = field["maxLength"] as? Int, text.utf16.count > max { return problem }
                 if field["pattern"] as? String == #"\S"#, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return problem }
             case "array":
-                // 每一步的动作、顺序和目标由 ComputerActions 在任何副作用之前统一检查。
+                // 具体条目由对应工具在操作前检查。
                 guard value is [Any] else { return problem }
             default:
                 return problem
@@ -274,6 +279,10 @@ final class MCPServer {
             }
         case "chrome_click":
             if (args["selector"] == nil) == (args["text"] == nil) { return L10n.text("Specify exactly one of selector or text.", "selector 和 text 必须填一个，不能同时填写。") }
+        case "chrome_upload":
+            guard ChromeUpload.validPaths(args["paths"]) else {
+                return L10n.text("Provide 1–16 absolute file paths in paths.", "请在 paths 中填写 1 到 16 个文件的绝对路径。")
+            }
         case "chrome_name_session":
             if let name = args["name"] as? String, ChromeTask.title(name) == nil {
                 return L10n.text("Use a specific task name of up to 48 characters, or omit name to reset.", "请用不超过 48 个字符的具体任务名；省略 name 可恢复按站点分组。")
@@ -388,13 +397,21 @@ final class MCPServer {
                 "grouped": flag(text("Place the new tab in a tab group.", "将新标签页放入标签组。"), true), "group_name": label(text("Optional short task label for this tab. Overrides the session name. Without either, use the site hostname.", "本页的任务短名，优先于会话名。两者都没填时按站点域名分组。"))
             ], ["url"]),
             tool("chrome_close_tab", text("Close the specified Chrome tab.", "关闭指定的 Chrome 标签页。"), ["tab_id": tabID], ["tab_id"]),
-            tool("chrome_read_page", text("Read visible text and interactive elements. Omit tab_id only if there is one active tab.", "读取网页上的可见文本和交互元素。只有一个活动标签页时才能省略 tab_id。"), [
+            tool("chrome_read_page", text("Read visible text, interactive elements and file_inputs, including hidden file inputs. Use the returned document_id for chrome_upload. Omit tab_id only if there is one active tab.", "读取可见文本、交互元素和文件选择框 file_inputs，包括隐藏的文件框。上传时使用返回的 document_id。只有一个活动标签页时才能省略 tab_id。"), [
                 "tab_id": tabID, "max_chars": integer(text("Maximum text characters (default 4000).", "最多返回的文本字符数，默认 4000。"), 1, 50_000)
             ]),
             tool("chrome_click", text("Click a unique visible element by selector or exact text. Specify only one.", "用 CSS 选择器或完整文本定位并点击唯一匹配的可见元素。两种定位方式只能选一种。"), [
                 "tab_id": tabID, "selector": selector, "text": label(text("Visible text (case-insensitive).", "页面显示的文本，不区分大小写。"))
             ], ["tab_id"], constraints: ["oneOf": [["required": ["selector"]], ["required": ["text"]]]]),
             tool("chrome_fill", text("Fill an input or textarea and dispatch input and change events.", "填写单行或多行输入框，并触发 input 和 change 事件。"), ["tab_id": tabID, "selector": selector, "value": value], ["tab_id", "selector", "value"]),
+            tool("chrome_upload", text("Set a file input in the background without opening a picker. Only send files the user approved to the intended site. Use chrome_read_page first. Some sites upload immediately. This does not click Submit or confirm server receipt.", "在后台选择文件，不弹系统选框。先用 chrome_read_page 确认目标页面，只把用户指定的文件交给指定网站。有的网站选好就开始上传。工具不会点击提交，成功只表示已把文件交给网页。"), [
+                "tab_id": tabID,
+                "document_id": label(text("document_id from chrome_read_page. Read again after navigation.", "chrome_read_page 返回的 document_id。跳转后需重新读取。")),
+                "selector": label(text("Unique input[type=file] selector from file_inputs. Hidden inputs work.", "file_inputs 里唯一匹配文件框的 CSS 选择器，支持隐藏文件框。")),
+                "paths": ["type": "array", "minItems": 1, "maxItems": ChromeUpload.maxFiles,
+                          "items": ["type": "string", "pattern": "^/"],
+                          "description": text("Absolute paths of local files in selection order. Up to 512 MiB total. Multiple files require a multiple input.", "按选择顺序填写本地文件的绝对路径，合计不超过 512 MiB。多个文件需要文件框支持多选。")]
+            ], ["tab_id", "document_id", "selector", "paths"]),
             tool("chrome_eval", text("Evaluate JavaScript in the specified Chrome tab. Disabled unless GHOSTMAC_ALLOW_EVAL=1.", "在指定的 Chrome 标签页执行 JavaScript。默认停用，设置 GHOSTMAC_ALLOW_EVAL=1 后才能使用。"), [
                 "tab_id": tabID, "expression": label(text("JavaScript expression or function body.", "JavaScript 表达式或函数体。"))
             ], ["tab_id", "expression"]),

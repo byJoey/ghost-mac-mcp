@@ -47,7 +47,15 @@ function inspectOrEdit(action, options, expectedURL) {
       interactive.push({ tag: el.localName, selector: uniqueSelector(el), text: excerpt(label(el), 80) });
       if (interactive.length === 60) break;
     }
-    return { title: document.title, url: location.href, text, interactive };
+    // 自绘上传按钮往往把真正的 input 隐藏在页面末尾，不占用前 60 个可见控件的名额。
+    const file_inputs = [];
+    for (const el of document.querySelectorAll('input[type="file"]')) {
+      file_inputs.push({ selector: uniqueSelector(el), text: excerpt(el.labels?.[0]?.innerText || label(el), 80),
+        accept: excerpt(el.accept, 256), multiple: el.multiple, directory: el.webkitdirectory,
+        hidden: !visible(el), disabled: el.matches(':disabled') || !!el.closest('[inert],[aria-disabled="true"]') });
+      if (file_inputs.length === 60) break;
+    }
+    return { title: document.title, url: location.href, text, interactive, file_inputs };
   }
 
   let matches;
