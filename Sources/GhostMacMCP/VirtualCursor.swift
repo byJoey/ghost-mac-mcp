@@ -19,10 +19,21 @@ private final class VirtualCursorView: NSView {
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
         setupLayers()
+        applyAppearance()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        applyAppearance()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearance()
     }
 
     private func setupLayers() {
@@ -33,7 +44,6 @@ private final class VirtualCursorView: NSView {
 
         // Ripple ring centered at cursor tip
         rippleLayer.fillColor = NSColor.clear.cgColor
-        rippleLayer.strokeColor = NSColor.systemBlue.withAlphaComponent(0.85).cgColor
         rippleLayer.lineWidth = 2.0
         rippleLayer.opacity = 0
         let baseCircle = CGPath(ellipseIn: CGRect(x: tip.x - 4, y: tip.y - 4, width: 8, height: 8), transform: nil)
@@ -62,21 +72,38 @@ private final class VirtualCursorView: NSView {
         pointerLayer.shadowRadius = 2.5
         root.addSublayer(pointerLayer)
 
-        // Minimal monochrome pill label next to cursor
-        badgeBgLayer.backgroundColor = NSColor(white: 0.1, alpha: 0.82).cgColor
+        // Adaptive pill label next to cursor
         badgeBgLayer.cornerRadius = 6
         badgeBgLayer.borderWidth = 0.5
-        badgeBgLayer.borderColor = NSColor(white: 1.0, alpha: 0.18).cgColor
+        badgeBgLayer.shadowColor = NSColor.black.cgColor
+        badgeBgLayer.shadowOpacity = 0.18
+        badgeBgLayer.shadowOffset = CGSize(width: 0, height: -1)
+        badgeBgLayer.shadowRadius = 2.0
         badgeBgLayer.frame = CGRect(x: tip.x + 16, y: tip.y - 24, width: 68, height: 18)
         root.addSublayer(badgeBgLayer)
 
         badgeLayer.font = NSFont.systemFont(ofSize: 10, weight: .medium)
         badgeLayer.fontSize = 10
-        badgeLayer.foregroundColor = NSColor.white.cgColor
         badgeLayer.alignmentMode = .center
         badgeLayer.contentsScale = NSScreen.main?.backingScaleFactor ?? 2.0
         badgeLayer.frame = CGRect(x: 4, y: 2, width: 60, height: 14)
         badgeBgLayer.addSublayer(badgeLayer)
+    }
+
+    private func applyAppearance() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            rippleLayer.strokeColor = NSColor.systemBlue.withAlphaComponent(0.85).cgColor
+            if isDark {
+                badgeBgLayer.backgroundColor = NSColor(white: 0.12, alpha: 0.86).cgColor
+                badgeBgLayer.borderColor = NSColor(white: 1.0, alpha: 0.20).cgColor
+                badgeLayer.foregroundColor = NSColor(white: 0.96, alpha: 0.96).cgColor
+            } else {
+                badgeBgLayer.backgroundColor = NSColor(white: 0.98, alpha: 0.92).cgColor
+                badgeBgLayer.borderColor = NSColor(white: 0.0, alpha: 0.14).cgColor
+                badgeLayer.foregroundColor = NSColor(white: 0.12, alpha: 0.95).cgColor
+            }
+        }
     }
 
     func updateLabel(_ text: String) {

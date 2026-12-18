@@ -4,14 +4,37 @@
   <meta charset="utf-8" />
   <title>GhostMac Bridge</title>
   <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #ffffff;
+      --fg: #111827;
+      --muted: #6b7280;
+      --btn-bg: #f9fafb;
+      --btn-hover: #f3f4f6;
+      --btn-border: #d1d5db;
+      --primary-bg: #111827;
+      --primary-fg: #ffffff;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #18181b;
+        --fg: #f4f4f5;
+        --muted: #a1a1aa;
+        --btn-bg: #27272a;
+        --btn-hover: #3f3f46;
+        --btn-border: #3f3f46;
+        --primary-bg: #f4f4f5;
+        --primary-fg: #18181b;
+      }
+    }
     body {
       margin: 0;
       padding: 14px;
       width: 240px;
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
       font-size: 13px;
-      color: #111827;
-      background: #ffffff;
+      color: var(--fg);
+      background: var(--bg);
     }
     .header {
       display: flex;
@@ -34,7 +57,7 @@
     .dot.on { background: #16a34a; }
     .dot.paused { background: #d97706; }
     .meta {
-      color: #6b7280;
+      color: var(--muted);
       font-size: 12px;
       margin-bottom: 12px;
       line-height: 1.5;
@@ -47,18 +70,18 @@
       flex: 1;
       padding: 7px 10px;
       border-radius: 6px;
-      border: 1px solid #d1d5db;
-      background: #f9fafb;
-      color: #111827;
+      border: 1px solid var(--btn-border);
+      background: var(--btn-bg);
+      color: var(--fg);
       font-size: 12px;
       font-weight: 500;
       cursor: pointer;
     }
-    button:hover { background: #f3f4f6; }
+    button:hover { background: var(--btn-hover); }
     button.primary {
-      background: #111827;
-      color: #ffffff;
-      border-color: #111827;
+      background: var(--primary-bg);
+      color: var(--primary-fg);
+      border-color: var(--primary-bg);
     }
   </style>
 </head>

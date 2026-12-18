@@ -87,7 +87,7 @@ final class MCPServer {
                 ],
                 "serverInfo": [
                     "name": "ghost-mac-mcp",
-                    "version": "0.1.0"
+                    "version": "0.2.2"
                 ]
             ]
             sendResponse(["jsonrpc": "2.0", "id": id!, "result": result])
@@ -166,7 +166,7 @@ final class MCPServer {
             ],
             [
                 "name": "click_window",
-                "description": "Send a mouse click directly to a target window via CGEventPostToPid without moving the user's physical mouse cursor. Displays a non-blocking virtual cursor animation.",
+                "description": "Send a mouse click to a target window without stealing focus. Native apps get CGEvent.postToPid (no cursor movement). Electron/Chromium windows get an AXPress on the element under the point (background, no pointer movement and no app activation), falling back to a system HID click with the pointer restored to its previous position only when the point has no usable AX action and the window is frontmost. Displays a non-blocking virtual cursor animation.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
@@ -177,7 +177,8 @@ final class MCPServer {
                         "relative": ["type": "boolean", "description": "If true, x/y are relative to the target window's top-left corner (default true)."],
                         "button": ["type": "string", "enum": ["left", "right"], "description": "Mouse button (default left)."],
                         "click_count": ["type": "integer", "description": "1 for single click, 2 for double click (default 1)."],
-                        "focus": ["type": "boolean", "description": "Whether to also activate the app window (default false)."]
+                        "focus": ["type": "boolean", "description": "Whether to also activate the app window (default false)."],
+                        "delivery": ["type": "string", "enum": ["auto", "pid", "hid", "ax"], "description": "auto (default): postToPid for native apps; for Electron/Chromium windows an AXPress on the element under the point (no pointer movement, no focus steal), falling back to a system HID click with the pointer restored. pid: always postToPid. hid: HID click with pointer restore. ax: strict AXPress only (no fallback); single click, background, never moves the pointer or activates the app."]
                     ],
                     "required": ["x", "y"]
                 ]

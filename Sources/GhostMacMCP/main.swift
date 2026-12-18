@@ -79,6 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let button = args["button"] as? String ?? "left"
             let clickCount = args["click_count"] as? Int ?? 1
             let focus = args["focus"] as? Bool ?? false
+            let delivery = args["delivery"] as? String ?? "auto"
 
             guard let win = WindowCapture.resolveWindow(windowId: wid, app: app) else {
                 return .text("Target window not found.", isError: true)
@@ -88,7 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             WindowBadgeController.shared.showBadge(for: win)
             defer { StatusBarController.shared.endActivity() }
 
-            switch GhostInput.clickWindow(window: win, x: x, y: y, relative: relative, button: button, clickCount: clickCount, focus: focus) {
+            switch GhostInput.clickWindow(window: win, x: x, y: y, relative: relative, button: button, clickCount: clickCount, focus: focus, delivery: delivery) {
             case .success(let res): return .json(res)
             case .failure(let err): return .text(err.localizedDescription, isError: true)
             }

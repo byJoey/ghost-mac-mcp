@@ -8,6 +8,9 @@ enum GhostInput {
     private static let fieldWindowUnderMousePointer = CGEventField(rawValue: 91)!
     private static let fieldWindowUnderMousePointerThatCanHandle = CGEventField(rawValue: 92)!
 
+    private static let chromiumAXLock = NSLock()
+    private static var chromiumAXEnabledPids: Set<pid_t> = []
+
     static func clickWindow(
         window: WindowInfo,
         x: Double,
@@ -15,33 +18,71 @@ enum GhostInput {
         relative: Bool,
         button: String,
         clickCount: Int,
-        focus: Bool
+        focus: Bool,
+        delivery: String = "auto"
     ) -> Result<[String: Any], Error> {
+        let mode = delivery.lowercased()
+        guard ["auto", "pid", "hid", "ax"].contains(mode) else {
+            return .failure(NSError(domain: "GhostMac", code: 400, userInfo: [NSLocalizedDescriptionKey: "Unsupported delivery mode '\(delivery)'. Expected one of: auto, pid, hid, ax."]))
+        }
+
+        let chromium = isElectronOrChromiumApp(pid: window.pid)
         let screenPoint: CGPoint
         if relative {
-            screenPoint = CGPoint(x: window.bounds.origin.x + x, y: window.bounds.origin.y + y)
+            var origin = window.bounds.origin
+            // With Stage Manager (or while the app is inactive) CGWindowList can report a strip tile
+            // instead of the logical window frame. Prefer the AX frame for Electron/Chromium windows.
+            if chromium, let frame = axWindowFrame(pid: window.pid, title: window.title) {
+                origin = frame.origin
+            }
+            screenPoint = CGPoint(x: origin.x + x, y: origin.y + y)
         } else {
             screenPoint = CGPoint(x: x, y: y)
         }
-
-        if focus {
-            if let app = NSRunningApplication(processIdentifier: window.pid) {
-                app.activate()
-                Thread.sleep(forTimeInterval: 0.12)
-            }
-        } else {
-            // Trick target app into accepting background mouse events without raising it
-            SkyLightBridge.shared.makeKeyWindowInBackground(pid: window.pid, windowId: window.windowId)
-        }
-
-        // Animate virtual cursor without moving physical mouse
-        VirtualCursorController.shared.animateClick(at: screenPoint, label: window.appName)
 
         let isRight = (button.lowercased() == "right")
         let downType: CGEventType = isRight ? .rightMouseDown : .leftMouseDown
         let upType: CGEventType = isRight ? .rightMouseUp : .leftMouseUp
         let cgButton: CGMouseButton = isRight ? .right : .left
         let clicks = max(1, min(clickCount, 3))
+
+        if focus {
+            if let app = NSRunningApplication(processIdentifier: window.pid) {
+                app.activate()
+                Thread.sleep(forTimeInterval: 0.12)
+            }
+        }
+
+        // Chromium/Electron windows ignore CGEvent.postToPid clicks. Prefer an AX action on the
+        // element under the point (enabling Chromium's accessibility tree first): that runs in the
+        // background, never moves the pointer and never activates the app.
+        if mode == "ax" {
+            return clickViaAX(window: window, screenPoint: screenPoint, isRight: isRight, requestedClicks: clicks)
+        }
+        if mode == "auto" && chromium && clicks == 1 {
+            if case .success(let res) = clickViaAX(window: window, screenPoint: screenPoint, isRight: isRight, requestedClicks: clicks) {
+                return .success(res)
+            }
+        }
+
+        let useHID = (mode == "hid") || (mode == "auto" && chromium)
+        if useHID {
+            if mode == "auto" && NSWorkspace.shared.frontmostApplication?.processIdentifier != window.pid {
+                // A real HID click at this point would hit whatever window is actually on top
+                // while the Electron window sits behind or in a Stage Manager strip.
+                return .failure(NSError(domain: "GhostMac", code: 504, userInfo: [NSLocalizedDescriptionKey: "No AX action found at this point and the Electron/Chromium window is not frontmost; refusing a HID click that could hit another app."]))
+            }
+            VirtualCursorController.shared.animateClick(at: screenPoint, label: window.appName)
+            return clickViaHID(window: window, screenPoint: screenPoint, isRight: isRight, clicks: clicks)
+        }
+
+        if !focus {
+            // Trick target app into accepting background mouse events without raising it
+            SkyLightBridge.shared.makeKeyWindowInBackground(pid: window.pid, windowId: window.windowId)
+        }
+
+        // Animate virtual cursor without moving physical mouse
+        VirtualCursorController.shared.animateClick(at: screenPoint, label: window.appName)
 
         guard let source = CGEventSource(stateID: .privateState) else {
             return .failure(NSError(domain: "GhostMac", code: 500, userInfo: [NSLocalizedDescriptionKey: "Failed to create CGEventSource"]))
@@ -210,6 +251,9 @@ enum GhostInput {
         maxElements: Int
     ) -> [[String: Any]] {
         let appEl = AXUIElementCreateApplication(pid)
+        if isElectronOrChromiumApp(pid: pid) {
+            ensureChromiumAccessibility(pid: pid, appEl: appEl)
+        }
         var results: [[String: Any]] = []
         var visited = 0
         let maxVisited = 2500
@@ -269,6 +313,9 @@ enum GhostInput {
 
     static func axPress(pid: pid_t, appName: String, title: String, roleFilter: String?) -> Result<[String: Any], Error> {
         let appEl = AXUIElementCreateApplication(pid)
+        if isElectronOrChromiumApp(pid: pid) {
+            ensureChromiumAccessibility(pid: pid, appEl: appEl)
+        }
         let titleNeedle = title.lowercased()
         let roleNeedle = roleFilter?.lowercased()
         var visited = 0
@@ -338,6 +385,9 @@ enum GhostInput {
 
     static func axSetValue(pid: pid_t, appName: String, title: String?, roleFilter: String?, value: String) -> Result<[String: Any], Error> {
         let appEl = AXUIElementCreateApplication(pid)
+        if isElectronOrChromiumApp(pid: pid) {
+            ensureChromiumAccessibility(pid: pid, appEl: appEl)
+        }
         let titleNeedle = title?.lowercased()
         let roleNeedle = (roleFilter?.isEmpty == false) ? roleFilter!.lowercased() : "axtext"
         var visited = 0
@@ -465,6 +515,230 @@ enum GhostInput {
         ])
     }
 
+    // MARK: - Electron / Chromium AX & HID fallback
+
+    /// Electron and CEF desktop windows ignore events posted with CGEvent.postToPid.
+    private static func isElectronOrChromiumApp(pid: pid_t) -> Bool {
+        guard let app = NSRunningApplication(processIdentifier: pid),
+              let bundle = app.bundleURL else { return false }
+        let frameworks = bundle
+            .appendingPathComponent("Contents")
+            .appendingPathComponent("Frameworks")
+        let fm = FileManager.default
+        return fm.fileExists(atPath: frameworks.appendingPathComponent("Electron Framework.framework").path)
+            || fm.fileExists(atPath: frameworks.appendingPathComponent("Chromium Embedded Framework.framework").path)
+    }
+
+    /// Resolve the matching AXWindow element for a process and window title.
+    private static func axWindowElement(appEl: AXUIElement, title: String) -> AXUIElement? {
+        var ref: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &ref) == .success,
+              let wins = ref as? [AXUIElement], !wins.isEmpty else { return nil }
+        let target = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !target.isEmpty {
+            if let exact = wins.first(where: { (axString($0, kAXTitleAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == target }) {
+                return exact
+            }
+            let lower = target.lowercased()
+            if let partial = wins.first(where: { (axString($0, kAXTitleAttribute) ?? "").lowercased().contains(lower) }) {
+                return partial
+            }
+        }
+        return wins.count == 1 ? wins[0] : nil
+    }
+
+    /// Logical window frame from Accessibility (unaffected by Stage Manager's strip tile).
+    private static func axWindowFrame(pid: pid_t, title: String) -> CGRect? {
+        let appEl = AXUIElementCreateApplication(pid)
+        ensureChromiumAccessibility(pid: pid, appEl: appEl)
+        guard let winEl = axWindowElement(appEl: appEl, title: title) else { return nil }
+        return axFrame(winEl)
+    }
+
+    /// Ask Chromium/Electron to expose its accessibility tree. Only sleeps on the first enable per PID.
+    private static func ensureChromiumAccessibility(pid: pid_t, appEl: AXUIElement) {
+        AXUIElementSetAttributeValue(appEl, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(appEl, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+
+        chromiumAXLock.lock()
+        let firstEnable = chromiumAXEnabledPids.insert(pid).inserted
+        if chromiumAXEnabledPids.count > 64 {
+            chromiumAXEnabledPids = chromiumAXEnabledPids.filter { NSRunningApplication(processIdentifier: $0) != nil }
+        }
+        chromiumAXLock.unlock()
+
+        if firstEnable {
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+    }
+
+    private static func axActionNames(_ el: AXUIElement) -> [String] {
+        var namesRef: CFArray?
+        guard AXUIElementCopyActionNames(el, &namesRef) == .success, let arr = namesRef as? [String] else { return [] }
+        return arr
+    }
+
+    /// Fast positional hit-test via AXUIElementCopyElementAtPosition, walking up parents to find
+    /// the nearest actionable element. Returns nil when the system hit-test cannot reach the window
+    /// (for example while tucked in a Stage Manager strip).
+    private static func axElementAtPositionFast(appEl: AXUIElement, expectedPid: pid_t, point: CGPoint, wantedAction: String) -> (AXUIElement, CGRect)? {
+        var hitRef: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(appEl, Float(point.x), Float(point.y), &hitRef) == .success,
+              var current = hitRef else {
+            return nil
+        }
+
+        for _ in 0..<10 {
+            var hitPid: pid_t = 0
+            if AXUIElementGetPid(current, &hitPid) == .success, hitPid != expectedPid {
+                return nil
+            }
+            if axActionNames(current).contains(wantedAction),
+               let f = axFrame(current), f.width > 1, f.height > 1, f.contains(point) {
+                return (current, f)
+            }
+            var parentRef: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(current, kAXParentAttribute as CFString, &parentRef) == .success,
+                  let parent = parentRef, CFGetTypeID(parent) == AXUIElementGetTypeID() else {
+                break
+            }
+            current = parent as! AXUIElement
+        }
+        return nil
+    }
+
+    /// Find the most specific AX element whose frame contains `point` and that supports `wantedAction`.
+    /// Tries fast positional hit-test first, then walks the target window's AX tree (which also works
+    /// while the window is tucked in a Stage Manager strip).
+    private static func axElementAtPoint(appEl: AXUIElement, window: WindowInfo, point: CGPoint, wantedAction: String) -> (AXUIElement, CGRect)? {
+        if let fast = axElementAtPositionFast(appEl: appEl, expectedPid: window.pid, point: point, wantedAction: wantedAction) {
+            return fast
+        }
+
+        let rootEl = axWindowElement(appEl: appEl, title: window.title) ?? appEl
+        let clipRoles: Set<String> = ["AXScrollArea", "AXToolbar", "AXMenuBar", "AXSplitGroup"]
+
+        var best: (AXUIElement, CGRect)?
+        var visited = 0
+        let deadline = Date().addingTimeInterval(2.5)
+        func walk(_ el: AXUIElement, _ depth: Int) {
+            if depth > 24 || visited > 6000 || Date() > deadline { return }
+            visited += 1
+
+            let frame = axFrame(el)
+            if let f = frame, f.width > 1, f.height > 1 {
+                if f.contains(point) {
+                    if axActionNames(el).contains(wantedAction) {
+                        if best == nil || (f.width * f.height) < (best!.1.width * best!.1.height) {
+                            best = (el, f)
+                        }
+                    }
+                } else if depth > 0, let role = axString(el, kAXRoleAttribute), clipRoles.contains(role) {
+                    return
+                }
+            }
+
+            var cRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &cRef) == .success,
+               let children = cRef as? [AXUIElement] {
+                for child in children.prefix(200) {
+                    walk(child, depth + 1)
+                    if visited > 6000 || Date() > deadline { break }
+                }
+            }
+        }
+        walk(rootEl, 0)
+        return best
+    }
+
+    /// Background click through Accessibility: find the most specific element at the point that
+    /// supports AXPress/AXShowMenu and trigger it. Never moves the pointer and never activates the app.
+    private static func clickViaAX(window: WindowInfo, screenPoint: CGPoint, isRight: Bool, requestedClicks: Int) -> Result<[String: Any], Error> {
+        let appEl = AXUIElementCreateApplication(window.pid)
+        ensureChromiumAccessibility(pid: window.pid, appEl: appEl)
+        let wanted = isRight ? "AXShowMenu" : "AXPress"
+        guard let (el, frame) = axElementAtPoint(appEl: appEl, window: window, point: screenPoint, wantedAction: wanted) else {
+            return .failure(NSError(domain: "GhostMac", code: 503, userInfo: [NSLocalizedDescriptionKey: "No element with \(wanted) action at (\(Int(screenPoint.x)),\(Int(screenPoint.y)))"]))
+        }
+
+        VirtualCursorController.shared.animateClick(at: screenPoint, label: window.appName)
+
+        let err = AXUIElementPerformAction(el, wanted as CFString)
+        if err != .success {
+            return .failure(NSError(domain: "GhostMac", code: 502, userInfo: [NSLocalizedDescriptionKey: "AX action failed with AXError \(err.rawValue)"]))
+        }
+        let role = axString(el, kAXRoleAttribute) ?? ""
+        let title = axString(el, kAXTitleAttribute) ?? ""
+        let desc = axString(el, kAXDescriptionAttribute) ?? ""
+        var res: [String: Any] = [
+            "ok": true,
+            "method": "AXUIElementPerformAction(\(wanted))",
+            "app": window.appName,
+            "pid": Int(window.pid),
+            "window_id": Int(window.windowId),
+            "screen_x": Int(screenPoint.x),
+            "screen_y": Int(screenPoint.y),
+            "element_role": role,
+            "element_title": title.isEmpty ? desc : title,
+            "element_frame": [Int(frame.origin.x), Int(frame.origin.y), Int(frame.width), Int(frame.height)],
+            "physical_cursor_moved": false,
+            "focus_stolen": false,
+            "ax_tree_enabled": true
+        ]
+        if requestedClicks > 1 {
+            res["clicks_performed"] = 1
+        }
+        return .success(res)
+    }
+
+    /// System-level HID click for windows that ignore postToPid (needs Accessibility trust).
+    /// The physical pointer moves for the duration of the click and is warped back afterwards.
+    private static func clickViaHID(window: WindowInfo, screenPoint: CGPoint, isRight: Bool, clicks: Int) -> Result<[String: Any], Error> {
+        guard AXIsProcessTrusted() else {
+            return .failure(NSError(domain: "GhostMac", code: 501, userInfo: [NSLocalizedDescriptionKey: "HID fallback requires Accessibility permission for the host app (Terminal or MCP client)."]))
+        }
+        guard let source = CGEventSource(stateID: .hidSystemState) else {
+            return .failure(NSError(domain: "GhostMac", code: 500, userInfo: [NSLocalizedDescriptionKey: "Failed to create CGEventSource"]))
+        }
+        let saved = CGEvent(source: nil)?.location ?? screenPoint
+        let downType: CGEventType = isRight ? .rightMouseDown : .leftMouseDown
+        let upType: CGEventType = isRight ? .rightMouseUp : .leftMouseUp
+        let cgButton: CGMouseButton = isRight ? .right : .left
+
+        // Move first so hover-sensitive views update their hit-test target.
+        if let moveEv = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: screenPoint, mouseButton: .left) {
+            moveEv.post(tap: .cghidEventTap)
+            Thread.sleep(forTimeInterval: 0.03)
+        }
+        for i in 1...clicks {
+            guard let downEv = CGEvent(mouseEventSource: source, mouseType: downType, mouseCursorPosition: screenPoint, mouseButton: cgButton),
+                  let upEv = CGEvent(mouseEventSource: source, mouseType: upType, mouseCursorPosition: screenPoint, mouseButton: cgButton) else {
+                return .failure(NSError(domain: "GhostMac", code: 500, userInfo: [NSLocalizedDescriptionKey: "Failed to create mouse CGEvent"]))
+            }
+            downEv.setIntegerValueField(.mouseEventClickState, value: Int64(i))
+            upEv.setIntegerValueField(.mouseEventClickState, value: Int64(i))
+            downEv.post(tap: .cghidEventTap)
+            Thread.sleep(forTimeInterval: 0.025)
+            upEv.post(tap: .cghidEventTap)
+            if i < clicks { Thread.sleep(forTimeInterval: 0.04) }
+        }
+        Thread.sleep(forTimeInterval: 0.04)
+        CGWarpMouseCursorPosition(saved)
+
+        return .success([
+            "ok": true,
+            "method": "CGEventPost(.cghidEventTap)+cursor-restore",
+            "app": window.appName,
+            "pid": Int(window.pid),
+            "window_id": Int(window.windowId),
+            "screen_x": Int(screenPoint.x),
+            "screen_y": Int(screenPoint.y),
+            "physical_cursor_moved": true,
+            "cursor_warped_then_restored": true,
+            "note": "Electron/Chromium fallback: system HID click; physical pointer moved briefly and restored."
+        ])
+    }
+
     // MARK: - Helpers
 
     private static func tagEvent(_ ev: CGEvent, windowId: CGWindowID, pid: pid_t) {
@@ -484,7 +758,9 @@ enum GhostInput {
         var sizeRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(el, kAXPositionAttribute as CFString, &posRef) == .success,
               AXUIElementCopyAttributeValue(el, kAXSizeAttribute as CFString, &sizeRef) == .success,
-              let posVal = posRef, let sizeVal = sizeRef else {
+              let posVal = posRef, let sizeVal = sizeRef,
+              CFGetTypeID(posVal) == AXValueGetTypeID(),
+              CFGetTypeID(sizeVal) == AXValueGetTypeID() else {
             return nil
         }
         var pt = CGPoint.zero

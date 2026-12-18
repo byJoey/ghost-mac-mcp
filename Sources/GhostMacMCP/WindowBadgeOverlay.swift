@@ -3,39 +3,52 @@ import AppKit
 import QuartzCore
 
 private final class WindowBadgeView: NSView {
-    static let badgeWidth: CGFloat = 68
+    static let badgeWidth: CGFloat = 60
     static let badgeHeight: CGFloat = 24
 
+    private let bgView = NSVisualEffectView()
     private let dotLayer = CALayer()
+    private let iconView = NSImageView()
+    private let label = NSTextField(labelWithString: "AI")
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
         setupUI()
+        applyAppearance()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        applyAppearance()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearance()
+    }
+
     private func setupUI() {
-        let bg = NSVisualEffectView(frame: bounds)
-        bg.material = .hudWindow
-        bg.blendingMode = .behindWindow
-        bg.state = .active
-        bg.wantsLayer = true
-        bg.layer?.cornerRadius = 12
-        bg.layer?.masksToBounds = true
-        bg.layer?.borderWidth = 0.75
-        bg.layer?.borderColor = NSColor(white: 1.0, alpha: 0.22).cgColor
-        addSubview(bg)
+        bgView.frame = bounds
+        bgView.autoresizingMask = [.width, .height]
+        bgView.material = .hudWindow
+        bgView.blendingMode = .behindWindow
+        bgView.state = .active
+        bgView.wantsLayer = true
+        bgView.layer?.cornerRadius = 12
+        bgView.layer?.masksToBounds = true
+        bgView.layer?.borderWidth = 0.75
+        addSubview(bgView)
 
         // Subtle breathing indicator dot
         dotLayer.frame = CGRect(x: 9, y: 9, width: 6, height: 6)
         dotLayer.cornerRadius = 3
-        dotLayer.backgroundColor = NSColor.systemBlue.cgColor
-        bg.layer?.addSublayer(dotLayer)
+        bgView.layer?.addSublayer(dotLayer)
 
         let pulse = CABasicAnimation(keyPath: "opacity")
         pulse.fromValue = 1.0
@@ -46,20 +59,31 @@ private final class WindowBadgeView: NSView {
         dotLayer.add(pulse, forKey: "pulse")
 
         // Crisp SF Symbol icon
-        let iconView = NSImageView(frame: NSRect(x: 19, y: 5, width: 14, height: 14))
+        iconView.frame = NSRect(x: 19, y: 5, width: 14, height: 14)
         if let img = NSImage(systemSymbolName: "cursorarrow.rays", accessibilityDescription: "AI Active") {
             let cfg = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
-            iconView.image = img.withSymbolConfiguration(cfg)
-            iconView.contentTintColor = .white
+            let configured = img.withSymbolConfiguration(cfg) ?? img
+            configured.isTemplate = true
+            iconView.image = configured
         }
-        bg.addSubview(iconView)
+        bgView.addSubview(iconView)
 
         // Minimal "AI" tag
-        let label = NSTextField(labelWithString: "AI")
         label.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
-        label.textColor = NSColor(white: 0.96, alpha: 0.95)
-        label.frame = NSRect(x: 36, y: 5, width: 24, height: 14)
-        bg.addSubview(label)
+        label.frame = NSRect(x: 36, y: 5, width: 18, height: 14)
+        bgView.addSubview(label)
+    }
+
+    private func applyAppearance() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            bgView.layer?.borderColor = isDark
+                ? NSColor(white: 1.0, alpha: 0.22).cgColor
+                : NSColor(white: 0.0, alpha: 0.14).cgColor
+            dotLayer.backgroundColor = NSColor.systemBlue.cgColor
+            iconView.contentTintColor = .labelColor
+            label.textColor = .labelColor
+        }
     }
 }
 
