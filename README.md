@@ -15,7 +15,7 @@ Clone https://github.com/byJoey/ghost-mac-mcp.git to ~/ghost-mac-mcp, run `swift
 - Sends mouse, scroll, and keyboard events directly to a target process with `CGEventPostToPid`, paired with Accessibility actions `AXPress`, `AXValue`, and `AXMenuBar`. For Electron and CEF windows that ignore `CGEventPostToPid`, `click_window` enables Chromium Accessibility and triggers `AXPress` or `AXShowMenu` in the background, falling back to a cursor-restoring HID click only when the window is frontmost.
 - Injects synthetic key-window focus records through `SkyLight` `SLPSPostEventRecordTo` so background windows can receive input without taking foreground focus.
 - Captures individual windows with `ScreenCaptureKit` instead of full-screen screenshots.
-- Exposes a menu bar status item alongside two click-through overlays that follow macOS Light and Dark appearance: a virtual cursor with click ripples, and a frosted badge pinned to the top-right corner of the controlled window.
+- Exposes a menu bar status item alongside two click-through overlays that follow macOS Light and Dark appearance: a virtual cursor with click ripples (shown only when the target app is frontmost), and a frosted badge pinned to the top-right corner of the controlled window.
 - Creates an optional software virtual monitor through `CGVirtualDisplay` and moves target windows onto it with `SLSMoveWindow`.
 - Runs a loopback WebSocket server on `127.0.0.1:18765` using `Network.framework` so the bundled Manifest V3 Chrome extension can read and interact with background Chrome tabs through `chrome.tabs` and `chrome.scripting`.
 

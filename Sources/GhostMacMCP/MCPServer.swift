@@ -87,7 +87,7 @@ final class MCPServer {
                 ],
                 "serverInfo": [
                     "name": "ghost-mac-mcp",
-                    "version": "0.2.2"
+                    "version": "0.2.3"
                 ]
             ]
             sendResponse(["jsonrpc": "2.0", "id": id!, "result": result])

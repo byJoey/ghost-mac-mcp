@@ -167,7 +167,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             let role = args["role"] as? String
             let title = args["title"] as? String
-            let maxDepth = min(10, max(1, intArg(args["max_depth"]) ?? 6))
+            let defaultDepth = GhostInput.isElectronOrChromiumApp(pid: target.pid) ? 16 : 6
+            let maxDepth = min(24, max(1, intArg(args["max_depth"]) ?? defaultDepth))
             let maxElements = min(200, max(1, intArg(args["max_elements"]) ?? 80))
 
             StatusBarController.shared.beginActivity(app: target.appName, action: "get_ui_elements")

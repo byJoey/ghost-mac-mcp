@@ -186,18 +186,27 @@ final class VirtualCursorController {
         return NSPoint(x: originX, y: originY)
     }
 
-    func animateMove(to cgPoint: CGPoint, label: String) {
+    private func isAppFrontmost(_ pid: pid_t) -> Bool {
+        NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+    }
+
+    func animateMove(to cgPoint: CGPoint, label: String, pid: pid_t) {
         guard StatusBarController.shared.showVirtualCursor else { return }
         DispatchQueue.main.async { [weak self] in
-            self?.movePanel(to: cgPoint, label: label, withRipple: false)
+            guard let self = self, self.isAppFrontmost(pid) else { return }
+            self.movePanel(to: cgPoint, label: label, withRipple: false)
         }
     }
 
-    func animateClick(at cgPoint: CGPoint, label: String) {
+    func animateClick(at cgPoint: CGPoint, label: String, pid: pid_t) {
         guard StatusBarController.shared.showVirtualCursor else { return }
         let sem = DispatchSemaphore(value: 0)
         DispatchQueue.main.async { [weak self] in
-            self?.movePanel(to: cgPoint, label: label, withRipple: true)
+            guard let self = self, self.isAppFrontmost(pid) else {
+                sem.signal()
+                return
+            }
+            self.movePanel(to: cgPoint, label: label, withRipple: true)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
                 sem.signal()
             }

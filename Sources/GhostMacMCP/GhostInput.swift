@@ -72,7 +72,7 @@ enum GhostInput {
                 // while the Electron window sits behind or in a Stage Manager strip.
                 return .failure(NSError(domain: "GhostMac", code: 504, userInfo: [NSLocalizedDescriptionKey: "No AX action found at this point and the Electron/Chromium window is not frontmost; refusing a HID click that could hit another app."]))
             }
-            VirtualCursorController.shared.animateClick(at: screenPoint, label: window.appName)
+            VirtualCursorController.shared.animateClick(at: screenPoint, label: window.appName, pid: window.pid)
             return clickViaHID(window: window, screenPoint: screenPoint, isRight: isRight, clicks: clicks)
         }
 
@@ -81,8 +81,8 @@ enum GhostInput {
             SkyLightBridge.shared.makeKeyWindowInBackground(pid: window.pid, windowId: window.windowId)
         }
 
-        // Animate virtual cursor without moving physical mouse
-        VirtualCursorController.shared.animateClick(at: screenPoint, label: window.appName)
+        // Animate virtual cursor without moving physical mouse (only when target app is frontmost)
+        VirtualCursorController.shared.animateClick(at: screenPoint, label: window.appName, pid: window.pid)
 
         guard let source = CGEventSource(stateID: .privateState) else {
             return .failure(NSError(domain: "GhostMac", code: 500, userInfo: [NSLocalizedDescriptionKey: "Failed to create CGEventSource"]))
@@ -141,7 +141,7 @@ enum GhostInput {
             screenPoint = CGPoint(x: window.bounds.midX, y: window.bounds.midY)
         }
 
-        VirtualCursorController.shared.animateMove(to: screenPoint, label: window.appName)
+        VirtualCursorController.shared.animateMove(to: screenPoint, label: window.appName, pid: window.pid)
 
         guard let source = CGEventSource(stateID: .privateState),
               let ev = CGEvent(scrollWheelEvent2Source: source, units: .line, wheelCount: 2, wheel1: deltaY, wheel2: deltaX, wheel3: 0) else {
@@ -323,7 +323,7 @@ enum GhostInput {
         let deadline = Date().addingTimeInterval(3.5)
 
         func findTarget(_ el: AXUIElement, depth: Int, exact: Bool) -> (AXUIElement, String, String, CGRect?)? {
-            if depth > 9 || visited >= maxVisited || Date() > deadline { return nil }
+            if depth > 20 || visited >= maxVisited || Date() > deadline { return nil }
             visited += 1
 
             let role = axString(el, kAXRoleAttribute) ?? ""
@@ -365,7 +365,7 @@ enum GhostInput {
         }
 
         if let f = frame, f.width > 0, f.height > 0 {
-            VirtualCursorController.shared.animateClick(at: CGPoint(x: f.midX, y: f.midY), label: appName)
+            VirtualCursorController.shared.animateClick(at: CGPoint(x: f.midX, y: f.midY), label: appName, pid: pid)
         }
 
         let err = AXUIElementPerformAction(target, kAXPressAction as CFString)
@@ -395,7 +395,7 @@ enum GhostInput {
         let deadline = Date().addingTimeInterval(3.5)
 
         func findEditable(_ el: AXUIElement, depth: Int) -> (AXUIElement, String, String, CGRect?)? {
-            if depth > 10 || visited >= maxVisited || Date() > deadline { return nil }
+            if depth > 20 || visited >= maxVisited || Date() > deadline { return nil }
             visited += 1
 
             let role = axString(el, kAXRoleAttribute) ?? ""
@@ -435,7 +435,7 @@ enum GhostInput {
         }
 
         if let f = frame, f.width > 0, f.height > 0 {
-            VirtualCursorController.shared.animateClick(at: CGPoint(x: f.midX, y: f.midY), label: appName)
+            VirtualCursorController.shared.animateClick(at: CGPoint(x: f.midX, y: f.midY), label: appName, pid: pid)
         }
 
         let err = AXUIElementSetAttributeValue(target, kAXValueAttribute as CFString, value as CFTypeRef)
@@ -518,7 +518,7 @@ enum GhostInput {
     // MARK: - Electron / Chromium AX & HID fallback
 
     /// Electron and CEF desktop windows ignore events posted with CGEvent.postToPid.
-    private static func isElectronOrChromiumApp(pid: pid_t) -> Bool {
+    static func isElectronOrChromiumApp(pid: pid_t) -> Bool {
         guard let app = NSRunningApplication(processIdentifier: pid),
               let bundle = app.bundleURL else { return false }
         let frameworks = bundle
@@ -579,19 +579,42 @@ enum GhostInput {
     }
 
     /// Fast positional hit-test via AXUIElementCopyElementAtPosition, walking up parents to find
-    /// the nearest actionable element. Returns nil when the system hit-test cannot reach the window
-    /// (for example while tucked in a Stage Manager strip).
-    private static func axElementAtPositionFast(appEl: AXUIElement, expectedPid: pid_t, point: CGPoint, wantedAction: String) -> (AXUIElement, CGRect)? {
+    /// the nearest actionable element inside the target window. Returns nil when the hit lands on
+    /// the menu bar or outside the target window (for example while tucked in a Stage Manager strip).
+    private static func axElementAtPositionFast(
+        appEl: AXUIElement,
+        targetWindow: AXUIElement?,
+        expectedPid: pid_t,
+        point: CGPoint,
+        wantedAction: String
+    ) -> (AXUIElement, CGRect)? {
+        if let win = targetWindow, let winFrame = axFrame(win), !winFrame.contains(point) {
+            return nil
+        }
+
         var hitRef: AXUIElement?
         guard AXUIElementCopyElementAtPosition(appEl, Float(point.x), Float(point.y), &hitRef) == .success,
               var current = hitRef else {
             return nil
         }
 
+        let excludedRoles: Set<String> = ["AXMenuBar", "AXMenuBarItem", "AXApplication"]
         for _ in 0..<10 {
             var hitPid: pid_t = 0
             if AXUIElementGetPid(current, &hitPid) == .success, hitPid != expectedPid {
                 return nil
+            }
+            let role = axString(current, kAXRoleAttribute) ?? ""
+            if excludedRoles.contains(role) {
+                return nil
+            }
+            if let win = targetWindow {
+                var hitWinRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(current, kAXWindowAttribute as CFString, &hitWinRef) == .success,
+                   let hitWin = hitWinRef, CFGetTypeID(hitWin) == AXUIElementGetTypeID(),
+                   !CFEqual(hitWin, win) {
+                    return nil
+                }
             }
             if axActionNames(current).contains(wantedAction),
                let f = axFrame(current), f.width > 1, f.height > 1, f.contains(point) {
@@ -611,11 +634,12 @@ enum GhostInput {
     /// Tries fast positional hit-test first, then walks the target window's AX tree (which also works
     /// while the window is tucked in a Stage Manager strip).
     private static func axElementAtPoint(appEl: AXUIElement, window: WindowInfo, point: CGPoint, wantedAction: String) -> (AXUIElement, CGRect)? {
-        if let fast = axElementAtPositionFast(appEl: appEl, expectedPid: window.pid, point: point, wantedAction: wantedAction) {
+        let targetWindow = axWindowElement(appEl: appEl, title: window.title)
+        if let fast = axElementAtPositionFast(appEl: appEl, targetWindow: targetWindow, expectedPid: window.pid, point: point, wantedAction: wantedAction) {
             return fast
         }
 
-        let rootEl = axWindowElement(appEl: appEl, title: window.title) ?? appEl
+        let rootEl = targetWindow ?? appEl
         let clipRoles: Set<String> = ["AXScrollArea", "AXToolbar", "AXMenuBar", "AXSplitGroup"]
 
         var best: (AXUIElement, CGRect)?
@@ -661,7 +685,7 @@ enum GhostInput {
             return .failure(NSError(domain: "GhostMac", code: 503, userInfo: [NSLocalizedDescriptionKey: "No element with \(wanted) action at (\(Int(screenPoint.x)),\(Int(screenPoint.y)))"]))
         }
 
-        VirtualCursorController.shared.animateClick(at: screenPoint, label: window.appName)
+        VirtualCursorController.shared.animateClick(at: screenPoint, label: window.appName, pid: window.pid)
 
         let err = AXUIElementPerformAction(el, wanted as CFString)
         if err != .success {
