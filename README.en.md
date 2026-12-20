@@ -222,4 +222,4 @@ On Apple Silicon with macOS 26.7.3 and Swift 6.3.1, an AppKit test window receiv
 
 ## License
 
-[MIT](LICENSE)
+[MIT + NO CLAUDE (MITNC-1.0)](LICENSE): MIT-style permissive terms for everyone except Anthropic, PBC.
